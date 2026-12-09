@@ -15,6 +15,7 @@ export interface ProbeResult {
   ok: boolean
   models: string[]
   message: string
+  latencyMs?: number
 }
 
 export function readErrorDetail(status: number, body: string): string {
@@ -23,7 +24,9 @@ export function readErrorDetail(status: number, body: string): string {
     try {
       const json = JSON.parse(trimmed) as { error?: { message?: string } | string; message?: string }
       const message = typeof json.error === 'string' ? json.error : json.error?.message || json.message
-      if (typeof message === 'string' && message.trim()) return message.trim().replace(/\s+/g, ' ').slice(0, 120)
+      if (typeof message === 'string' && message.trim()) {
+        return message.trim().replace(/\s+/g, ' ').slice(0, 120)
+      }
     } catch {
       return trimmed.replace(/\s+/g, ' ').slice(0, 120)
     }
@@ -36,14 +39,16 @@ export async function probeModels(baseUrl: string, apiKey?: string, timeoutMs = 
   if (!/^https?:\/\//i.test(root)) {
     return { ok: false, models: [], message: '地址需要以 http:// 或 https:// 开头' }
   }
+  const startedAt = performance.now()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   const headers: Record<string, string> = {}
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`
   try {
     const response = await fetch(`${root}/models`, { headers, signal: controller.signal })
-    if (!response.ok) return { ok: false, models: [], message: await failureMessage(response) }
-    return { ok: true, models: readModelIds(await response.json()), message: '可达' }
+    const latencyMs = Math.max(1, Math.round(performance.now() - startedAt))
+    if (!response.ok) return { ok: false, models: [], message: await failureMessage(response), latencyMs }
+    return { ok: true, models: readModelIds(await response.json()), message: '可达', latencyMs }
   } catch {
     return { ok: false, models: [], message: '连不上' }
   } finally {
@@ -58,8 +63,23 @@ export async function probeCloud(
   options?: { chatFallback?: boolean; timeoutMs?: number },
 ): Promise<ProbeResult> {
   const timeoutMs = options?.timeoutMs ?? 8000
-  if (options?.chatFallback) return probeChat(baseUrl, apiKey, model, timeoutMs)
-  return probeModels(baseUrl, apiKey, timeoutMs)
+  const modelsRes = await probeModels(baseUrl, apiKey, Math.min(timeoutMs, 5000))
+
+  if (!options?.chatFallback) {
+    return modelsRes
+  }
+
+  // 深度探活：验证实际模型可调用，并保留 /models 获取到的模型列表（若支持）
+  const chatRes = await probeChat(baseUrl, apiKey, model, timeoutMs)
+  if (chatRes.ok) {
+    return {
+      ok: true,
+      models: modelsRes.models,
+      message: '可达',
+      latencyMs: chatRes.latencyMs ?? modelsRes.latencyMs,
+    }
+  }
+  return chatRes
 }
 
 async function probeChat(baseUrl: string, apiKey: string, model: string, timeoutMs: number): Promise<ProbeResult> {
@@ -67,25 +87,31 @@ async function probeChat(baseUrl: string, apiKey: string, model: string, timeout
   if (!/^https?:\/\//i.test(root)) {
     return { ok: false, models: [], message: '地址需要以 http:// 或 https:// 开头' }
   }
+  const startedAt = performance.now()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
+    const body: Record<string, unknown> = {
+      model,
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 1,
+      stream: false,
+    }
+    if (root.toLowerCase().includes('deepseek.com')) {
+      body.thinking = { type: 'disabled' }
+    }
     const response = await fetch(`${root}/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: 'hi' }],
-        max_tokens: 1,
-        stream: false,
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     })
-    if (!response.ok) return { ok: false, models: [], message: await failureMessage(response) }
-    return { ok: true, models: [], message: '可达' }
+    const latencyMs = Math.max(1, Math.round(performance.now() - startedAt))
+    if (!response.ok) return { ok: false, models: [], message: await failureMessage(response), latencyMs }
+    return { ok: true, models: [], message: '可达', latencyMs }
   } catch {
     return { ok: false, models: [], message: '连不上' }
   } finally {

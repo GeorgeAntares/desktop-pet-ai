@@ -1,4 +1,4 @@
-import type { ProviderId, RouteMode } from '../../shared/types'
+import type { ProviderKind, RouteMode } from '../../shared/types'
 
 export const SHORT_TEXT_LIMIT = 500
 
@@ -15,21 +15,51 @@ export interface RouteInput {
   ollamaHealthy: boolean
   cloudConfigured: boolean
   shortTextLimit?: number
+  enableFallback?: boolean
 }
 
-export function chooseProvider(input: RouteInput): ProviderId {
+export interface RoutePlan {
+  primary: ProviderKind
+  fallback: ProviderKind | null
+}
+
+export function planProviderChain(input: RouteInput): RoutePlan {
   const limit = input.shortTextLimit ?? SHORT_TEXT_LIMIT
-  const available: Record<ProviderId, boolean> = {
+  const allowFallback = input.enableFallback ?? true
+  const available: Record<ProviderKind, boolean> = {
     ollama: input.ollamaHealthy,
     cloud: input.cloudConfigured,
   }
-  let preferred: ProviderId
+
+  let preferred: ProviderKind
   if (input.mode === 'ollama') preferred = 'ollama'
   else if (input.mode === 'cloud') preferred = 'cloud'
   else preferred = input.textLength <= limit ? 'ollama' : 'cloud'
 
-  if (available[preferred]) return preferred
-  const other: ProviderId = preferred === 'ollama' ? 'cloud' : 'ollama'
-  if (available[other]) return other
+  const other: ProviderKind = preferred === 'ollama' ? 'cloud' : 'ollama'
+
+  if (available[preferred]) {
+    const canFallback = allowFallback && available[other]
+    return {
+      primary: preferred,
+      fallback: canFallback ? other : null,
+    }
+  }
+
+  if (available[other]) {
+    // 若用户显式锁定单侧且关闭了自动回退，则严格尊重锁定设置直接抛错；否则优雅降级到可用侧
+    if (input.mode !== 'auto' && input.enableFallback === false) {
+      throw new NoProviderError()
+    }
+    return {
+      primary: other,
+      fallback: null,
+    }
+  }
+
   throw new NoProviderError()
+}
+
+export function chooseProvider(input: RouteInput): ProviderKind {
+  return planProviderChain(input).primary
 }

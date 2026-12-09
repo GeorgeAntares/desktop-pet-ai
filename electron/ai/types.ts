@@ -1,7 +1,7 @@
-import type { ChatMessage, ProviderId } from '../../shared/types'
+import type { ChatMessage, ProviderKind } from '../../shared/types'
 
 export interface AIProvider {
-  id: ProviderId
+  id: ProviderKind
   name: string
   model: string
   chat(messages: ChatMessage[], signal?: AbortSignal): AsyncIterable<string>
@@ -13,4 +13,7 @@ export interface StreamChatOptions {
   model: string
   messages: ChatMessage[]
   signal?: AbortSignal
+  firstByteTimeoutMs?: number
+  idleTimeoutMs?: number
+  fetchImpl?: typeof fetch
 }

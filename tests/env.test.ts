@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { applyEnv, envCandidates, parseEnv } from '../electron/env'
+import { applyEnv, envCandidates, parseEnv, resolveEnvApiKey } from '../electron/env'
 
 describe('parseEnv', () => {
-  it('reads a key and ignores comments', () => {
-    expect(parseEnv('# note\nXAI_API_KEY=abc\n\nEMPTY=')).toEqual({
+  it('reads keys, export prefix, and ignores comments', () => {
+    expect(parseEnv('# note\nXAI_API_KEY=abc\nexport DEEPSEEK_API_KEY=ds-123\n\nEMPTY=')).toEqual({
       XAI_API_KEY: 'abc',
+      DEEPSEEK_API_KEY: 'ds-123',
       EMPTY: '',
     })
   })
@@ -18,6 +19,15 @@ describe('parseEnv', () => {
     expect(applyEnv('XAI_API_KEY=new\nOTHER=1', env)).toEqual(['OTHER'])
     expect(env.XAI_API_KEY).toBe('already')
     expect(env.OTHER).toBe('1')
+  })
+
+  it('resolves provider-specific environment keys cleanly', () => {
+    const env: NodeJS.ProcessEnv = { DEEPSEEK_API_KEY: '  Bearer "sk-ds-99" ' }
+    expect(resolveEnvApiKey('deepseek', env)).toEqual({
+      key: 'sk-ds-99',
+      envVarName: 'DEEPSEEK_API_KEY',
+    })
+    expect(resolveEnvApiKey('openai', env)).toEqual({ key: '' })
   })
 })
 

@@ -1,24 +1,25 @@
-import type { AppSettings } from '../../shared/types'
 import { streamChatCompletions } from './sse'
 import type { AIProvider } from './types'
 
-export function createOllamaProvider(settings: AppSettings): AIProvider {
+export function createOllamaProvider(config: { baseUrl: string; model: string }): AIProvider {
   return {
     id: 'ollama',
     name: '本地 Ollama',
-    model: settings.ollamaModel,
+    model: config.model,
     chat(messages, signal) {
       return streamChatCompletions({
-        baseUrl: settings.ollamaBaseUrl,
-        model: settings.ollamaModel,
+        baseUrl: config.baseUrl,
+        model: config.model,
         messages,
         signal,
+        firstByteTimeoutMs: 25_000,
+        idleTimeoutMs: 45_000,
       })
     },
   }
 }
 
-export async function checkOllama(baseUrl: string, timeoutMs = 1200): Promise<boolean> {
+export async function checkOllama(baseUrl: string, timeoutMs = 1500): Promise<boolean> {
   const root = baseUrl.replace(/\/+$/, '')
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)

@@ -1,6 +1,8 @@
 {
   "id": "translate",
   "name": "翻译",
-  "version": 1,
-  "template": "请把下面的内容翻译成{{target_lang}}。只输出译文，不要解释：\n\n{{text}}"
+  "icon": "译",
+  "version": 2,
+  "systemPrompt": "你是专业、自然的桌面翻译助手。准确传达原文语义与语气，保留专有名词与代码标识符。只输出译文正文，不要解释，不要加外层引号。",
+  "template": "请将以下内容翻译为{{target_lang}}（保持原有段落与格式）：\n\n{{text}}"
 }
