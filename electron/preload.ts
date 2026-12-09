@@ -32,7 +32,7 @@ const api: PetApi = {
   onCursor: (cb) => listen<CursorSample>('pet:cursor', cb),
 
   startSnip: () => ipcRenderer.invoke('snip:start'),
-  getSnipSource: () => ipcRenderer.invoke('snip:source'),
+  getSnipSource: (displayId) => ipcRenderer.invoke('snip:source', displayId ?? null),
   completeSnip: (dataUrl, width, height) => ipcRenderer.invoke('snip:complete', dataUrl, width, height),
   cancelSnip: () => ipcRenderer.invoke('snip:cancel'),
 

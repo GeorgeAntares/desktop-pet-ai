@@ -139,7 +139,9 @@ export function registerIpc(ctx: IpcContext): void {
     await startSnipSession(ctx.getPetWindow)
   })
 
-  ipcMain.handle('snip:source', () => getActiveSnipSource())
+  ipcMain.handle('snip:source', (_event, displayId: unknown) =>
+    getActiveSnipSource(typeof displayId === 'string' ? displayId : undefined),
+  )
 
   ipcMain.handle('snip:complete', (_event, dataUrl: unknown, width: unknown, height: unknown) => {
     if (typeof dataUrl !== 'string') return

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import type { SnipSessionPayload } from '../../shared/types'
 
 interface Rect {
@@ -11,13 +11,18 @@ interface Rect {
 const MAX_OUT_EDGE = 1440
 
 export function SnipOverlay() {
+  const displayId = useMemo(() => {
+    const params = new URLSearchParams(window.location.search)
+    return params.get('displayId') ?? undefined
+  }, [])
+
   const [source, setSource] = useState<SnipSessionPayload | null>(null)
   const [startPt, setStartPt] = useState<{ x: number; y: number } | null>(null)
   const [rect, setRect] = useState<Rect | null>(null)
   const imgRef = useRef<HTMLImageElement | null>(null)
 
   useEffect(() => {
-    void window.pet.getSnipSource().then((res) => {
+    void window.pet.getSnipSource(displayId).then((res) => {
       if (!res) {
         void window.pet.cancelSnip()
         return
@@ -32,7 +37,7 @@ export function SnipOverlay() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [displayId])
 
   function handleMouseDown(e: ReactMouseEvent<HTMLDivElement>) {
     if (e.button === 2) {
@@ -70,6 +75,11 @@ export function SnipOverlay() {
     }
 
     const img = imgRef.current
+    if (img.naturalWidth === 0 || img.naturalHeight === 0) {
+      void window.pet.cancelSnip()
+      return
+    }
+
     const scaleX = img.naturalWidth / window.innerWidth
     const scaleY = img.naturalHeight / window.innerHeight
 
@@ -125,9 +135,11 @@ export function SnipOverlay() {
 
       {!rect && <div className="snip-dim-full" />}
 
-      <div className="snip-banner">
-        按住左键拖拽框选识图区域 · 右键或按 <kbd>Esc</kbd> 取消
-      </div>
+      {!startPt && (
+        <div className="snip-banner">
+          按住左键拖拽框选识图区域（支持主副屏）· 右键或按 <kbd>Esc</kbd> 取消
+        </div>
+      )}
 
       {rect && (
         <div

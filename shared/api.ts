@@ -34,7 +34,7 @@ export interface PetApi {
 
   // 框选截屏识图工作流
   startSnip(): Promise<void>
-  getSnipSource(): Promise<SnipSessionPayload | null>
+  getSnipSource(displayId?: string): Promise<SnipSessionPayload | null>
   completeSnip(dataUrl: string, width: number, height: number): Promise<void>
   cancelSnip(): Promise<void>
 
