@@ -60,6 +60,9 @@ export interface PetApi {
   resetPetPosition(): Promise<void>
   copyText(text: string): Promise<void>
   setClickThrough(ignore: boolean): void
+  startDrag(): void
+  moveDrag(): void
+  endDrag(): void
   getSpriteManifest(): Promise<SpriteManifest>
   getLogs(): Promise<LogEntry[]>
 }

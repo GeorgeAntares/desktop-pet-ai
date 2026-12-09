@@ -59,6 +59,12 @@ const api: PetApi = {
     clickThrough = ignore
     ipcRenderer.send('window:click-through', ignore)
   },
+  startDrag: () => {
+    clickThrough = false
+    ipcRenderer.send('window:drag-start')
+  },
+  moveDrag: () => ipcRenderer.send('window:drag-move'),
+  endDrag: () => ipcRenderer.send('window:drag-end'),
   getSpriteManifest: () => ipcRenderer.invoke('pet:sprite-manifest'),
   getLogs: () => ipcRenderer.invoke('logs:get'),
 }

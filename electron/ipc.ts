@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, ipcMain } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, screen } from 'electron'
 import { dirname } from 'node:path'
 import type {
   ChatMessage,
@@ -22,11 +22,12 @@ import {
   getStoredData,
   removeCustomAction,
   setPromptOverride,
+  setWindowPosition,
   updateSettings,
   upsertCustomAction,
 } from './store'
 import { openHubWindow } from './windows/hubWindow'
-import { placePetWindow } from './windows/petWindow'
+import { PET_WINDOW_HEIGHT, PET_WINDOW_WIDTH, placePetWindow } from './windows/petWindow'
 
 const MAX_TEXT = 12_000
 const MAX_TEMPLATE = 4_000
@@ -236,11 +237,57 @@ export function registerIpc(ctx: IpcContext): void {
 
   ipcMain.handle('logs:get', () => getRecentLogs())
 
+  let dragAnchor: {
+    cursorX: number
+    cursorY: number
+    winX: number
+    winY: number
+  } | null = null
+
   ipcMain.on('window:click-through', (event, ignore: unknown) => {
     const petWin = ctx.getPetWindow()
     if (!petWin || petWin.isDestroyed() || typeof ignore !== 'boolean') return
     if (event.sender !== petWin.webContents) return
+    if (dragAnchor && ignore) return
     if (ignore) petWin.setIgnoreMouseEvents(true, { forward: true })
     else petWin.setIgnoreMouseEvents(false)
+  })
+
+  ipcMain.on('window:drag-start', (event) => {
+    const petWin = ctx.getPetWindow()
+    if (!petWin || petWin.isDestroyed() || event.sender !== petWin.webContents) return
+    petWin.setIgnoreMouseEvents(false)
+    const cursor = screen.getCursorScreenPoint()
+    const [winX, winY] = petWin.getPosition()
+    dragAnchor = {
+      cursorX: cursor.x,
+      cursorY: cursor.y,
+      winX,
+      winY,
+    }
+  })
+
+  ipcMain.on('window:drag-move', (event) => {
+    if (!dragAnchor) return
+    const petWin = ctx.getPetWindow()
+    if (!petWin || petWin.isDestroyed() || event.sender !== petWin.webContents) return
+    const cursor = screen.getCursorScreenPoint()
+    const nextX = Math.round(dragAnchor.winX + (cursor.x - dragAnchor.cursorX))
+    const nextY = Math.round(dragAnchor.winY + (cursor.y - dragAnchor.cursorY))
+    petWin.setBounds({
+      x: nextX,
+      y: nextY,
+      width: PET_WINDOW_WIDTH,
+      height: PET_WINDOW_HEIGHT,
+    })
+  })
+
+  ipcMain.on('window:drag-end', (event) => {
+    const petWin = ctx.getPetWindow()
+    if (!dragAnchor) return
+    dragAnchor = null
+    if (!petWin || petWin.isDestroyed() || event.sender !== petWin.webContents) return
+    const [x, y] = petWin.getPosition()
+    setWindowPosition({ x, y })
   })
 }

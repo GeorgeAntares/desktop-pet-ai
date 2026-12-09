@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { HubTab, PetSkinId, PetState, SpriteManifest } from '../../shared/types'
 
 const STATE_LABELS: Record<PetState, string> = {
@@ -496,9 +496,16 @@ export function Pet({
   const blinking = useNaturalBlink(reducedMotion, state === 'idle' || state === 'notice')
 
   const [patted, setPatted] = useState(false)
+  const [dragging, setDragging] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [spriteManifest, setSpriteManifest] = useState<SpriteManifest | null>(null)
   const patTimerRef = useRef<number | null>(null)
+  const dragSessionRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    moved: boolean
+  } | null>(null)
 
   useEffect(() => {
     if (skin !== 'sprite') return
@@ -514,6 +521,10 @@ export function Pet({
   useEffect(() => {
     return () => {
       if (patTimerRef.current) clearTimeout(patTimerRef.current)
+      if (dragSessionRef.current) {
+        delete document.body.dataset.dragging
+        window.pet.endDrag()
+      }
     }
   }, [])
 
@@ -528,13 +539,59 @@ export function Pet({
     }, 2200)
   }
 
+  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    dragSessionRef.current = {
+      pointerId: event.pointerId,
+      startX: event.screenX,
+      startY: event.screenY,
+      moved: false,
+    }
+    document.body.dataset.dragging = '1'
+    setDragging(true)
+    window.pet.startDrag()
+  }
+
+  function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const session = dragSessionRef.current
+    if (!session || session.pointerId !== event.pointerId) return
+    if (!session.moved) {
+      const dist = Math.hypot(event.screenX - session.startX, event.screenY - session.startY)
+      if (dist >= 4) session.moved = true
+    }
+    if (session.moved) {
+      window.pet.moveDrag()
+    }
+  }
+
+  function finishDrag(event: ReactPointerEvent<HTMLDivElement>, allowTap: boolean) {
+    const session = dragSessionRef.current
+    if (!session || session.pointerId !== event.pointerId) return
+    dragSessionRef.current = null
+    delete document.body.dataset.dragging
+    setDragging(false)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    window.pet.endDrag()
+    if (allowTap && !session.moved) {
+      triggerPat()
+    }
+  }
+
   const useSprite = skin === 'sprite' && Boolean(spriteManifest?.available)
 
   return (
-    <div className={`pet hit is-${state}${patted ? ' is-patted' : ''}`} role="img" aria-label={`桌宠，${STATE_LABELS[state]}`}>
+    <div
+      className={`pet hit is-${state}${patted ? ' is-patted' : ''}${dragging ? ' is-dragging' : ''}`}
+      role="img"
+      aria-label={`桌宠，${STATE_LABELS[state]}`}
+    >
       {toast && <div className="pet-toast">{toast}</div>}
 
-      {/* 悬停快捷工具胶囊栏（no-drag，零冲突点击） */}
+      {/* 悬停快捷工具胶囊栏 */}
       <div className="pet-dock" role="toolbar" aria-label="桌宠快捷栏">
         <button type="button" className="dock-btn" title="向桌宠提问 (Ctrl+Alt+Space)" onClick={onOpenChat}>
           提问
@@ -558,8 +615,14 @@ export function Pet({
         </button>
       </div>
 
-      {/* 原生系统级顺滑拖拽区 */}
-      <div className="pet-drag">
+      {/* Pointer Capture + 主进程坐标直控拖拽区（轻点摸摸，按住拖动） */}
+      <div
+        className="pet-drag"
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={(e) => finishDrag(e, true)}
+        onPointerCancel={(e) => finishDrag(e, false)}
+      >
         {useSprite && spriteManifest ? (
           <SpriteSequencePlayer manifest={spriteManifest} state={state} reducedMotion={reducedMotion} />
         ) : skin === 'mochi' ? (

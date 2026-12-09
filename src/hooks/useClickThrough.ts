@@ -22,6 +22,10 @@ export function useClickThrough(enabled = true): void {
 
     const evaluate = () => {
       rafId = null
+      if (document.body.dataset.dragging === '1') {
+        window.pet.setClickThrough(false)
+        return
+      }
       const pt = pointRef.current
       if (!pt.known) {
         window.pet.setClickThrough(true)
@@ -43,6 +47,7 @@ export function useClickThrough(enabled = true): void {
     }
 
     const onLeave = () => {
+      if (document.body.dataset.dragging === '1') return
       pointRef.current.known = false
       window.pet.setClickThrough(true)
     }
