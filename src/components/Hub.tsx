@@ -5,6 +5,7 @@ import type {
   HistoryEntry,
   HubTab,
   LogEntry,
+  PetScale,
   PetSkinId,
   PromptView,
   ProviderProbe,
@@ -17,16 +18,23 @@ import { MarkdownView } from './MarkdownView'
 const STYLES: SummaryStyle[] = ['简洁', '详细', '要点', '一句话']
 
 const NAV_ITEMS: Array<{ id: HubTab; label: string; desc: string }> = [
-  { id: 'models', label: '模型与路由', desc: '多云端预设 · Ollama' },
+  { id: 'models', label: '模型与路由', desc: '多云端 · 视觉识图 · Ollama' },
   { id: 'prompts', label: '动作与工坊', desc: 'Prompt · 自定义动作' },
-  { id: 'history', label: '历史记录', desc: '搜索 · 回看 · 追问' },
-  { id: 'preferences', label: '桌宠与偏好', desc: '皮肤 · 剪贴板 · 诊断' },
+  { id: 'history', label: '历史与收藏', desc: '检索 · 收藏 · 导出 MD' },
+  { id: 'preferences', label: '桌宠与偏好', desc: '皮肤 · 尺寸 · 自启 · 诊断' },
 ]
 
 const SKIN_OPTIONS: Array<{ id: PetSkinId; title: string; subtitle: string }> = [
-  { id: 'neko', title: '星灵猫', subtitle: '内置矢量 · 实时眼球追踪与互动' },
-  { id: 'mochi', title: '糯米团', subtitle: '内置矢量 · 清新薄荷灵体造型' },
-  { id: 'sprite', title: '原创序列帧', subtitle: '读取 pets/original/ PNG 动画帧' },
+  { id: 'neko', title: '星灵猫', subtitle: '紫夜星芒 · 视线跟随与摸头互动' },
+  { id: 'mochi', title: '糯米团', subtitle: '薄荷灵体 · 清新圆润光环造型' },
+  { id: 'shiba', title: '豆眉柴柴', subtitle: '暖金柴犬 · 白豆眉与开心吐舌' },
+  { id: 'sprite', title: '原创序列帧', subtitle: '读取 pets/original/ PNG 帧包' },
+]
+
+const SCALE_OPTIONS: Array<{ id: PetScale; label: string }> = [
+  { id: 'sm', label: '小巧 (85%)' },
+  { id: 'md', label: '标准 (100%)' },
+  { id: 'lg', label: '大号 (112%)' },
 ]
 
 function formatTime(ts: number): string {
@@ -42,6 +50,29 @@ function formatTime(ts: number): string {
   }
 }
 
+function buildMarkdownExport(items: HistoryEntry[]): string {
+  const lines: string[] = [`# 桌宠 AI 历史记录导出（共 ${items.length} 条）`, '']
+  for (const item of items) {
+    lines.push(`## ${item.starred ? '★ ' : ''}${item.actionName} · ${formatTime(item.createdAt)}`)
+    lines.push(`- **模型**：${item.providerLabel}`)
+    if (item.durationMs > 0) {
+      lines.push(
+        `- **耗时**：${item.firstTokenMs ? `首字 ${(item.firstTokenMs / 1000).toFixed(2)}s / ` : ''}总计 ${(item.durationMs / 1000).toFixed(1)}s`,
+      )
+    }
+    lines.push('')
+    lines.push('### 输入原文')
+    lines.push('```text')
+    lines.push(item.sourceText)
+    lines.push('```')
+    lines.push('')
+    lines.push('### 输出结果')
+    lines.push(item.resultText)
+    lines.push('', '---', '')
+  }
+  return lines.join('\n')
+}
+
 export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
   const [tab, setTab] = useState<HubTab>(initialTab)
   const [settings, setSettings] = useState<AppSettingsView | null>(null)
@@ -51,12 +82,10 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
   const [spriteInfo, setSpriteInfo] = useState<SpriteManifest | null>(null)
   const [logs, setLogs] = useState<LogEntry[]>([])
 
-  // 模型表单草稿（未输入新 Key 时保持为空字符串，不覆盖已加密保存的密钥）
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState('')
 
-  // Prompt 工坊状态
   const [selectedPromptId, setSelectedPromptId] = useState<string>('translate')
   const [creatingCustom, setCreatingCustom] = useState(false)
   const [customForm, setCustomForm] = useState({
@@ -66,8 +95,8 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
     template: '请处理以下文本：\n\n{{text}}',
   })
 
-  // 历史记录搜索
   const [query, setQuery] = useState('')
+  const [onlyStarred, setOnlyStarred] = useState(false)
 
   const flashToast = useCallback((msg: string) => {
     setToast(msg)
@@ -173,6 +202,8 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
         ollamaBaseUrl: settings.ollamaBaseUrl,
         ollamaModel: settings.ollamaModel,
         activeCloudId: settings.activeCloudId,
+        visionChannel: settings.visionChannel,
+        visionModel: settings.visionModel,
         cloudProfile: {
           id: activeProfile.id,
           name: activeProfile.name,
@@ -186,7 +217,7 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
       setKeyDrafts((prev) => ({ ...prev, [activeProfile.id]: '' }))
       const nextStatus = await window.pet.checkProviders(probeForSettings(saved, {}, true))
       setStatus(nextStatus)
-      flashToast('模型与路由配置已加密保存')
+      flashToast('模型、路由与识图通道配置已保存')
     } catch (err) {
       flashToast(err instanceof Error ? err.message : '保存失败')
     } finally {
@@ -220,7 +251,6 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
     setStatus(await window.pet.checkProviders(probeForSettings(next, keyDrafts, false)))
   }
 
-  // ─── Prompt 工坊动作 ─────────────────────────────────────────
   const selectedPrompt = useMemo(
     () => prompts.find((p) => p.id === selectedPromptId) ?? prompts[0],
     [prompts, selectedPromptId],
@@ -296,16 +326,18 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
     flashToast('已删除自定义动作')
   }
 
-  // ─── 偏好设置即时保存 ─────────────────────────────────────────
   async function handleSavePreferences() {
     if (!settings || busy) return
     setBusy(true)
     try {
       const saved = await window.pet.saveSettings({
         petSkin: settings.petSkin,
+        petScale: settings.petScale,
         clipboardEnabled: settings.clipboardEnabled,
+        imageClipboardEnabled: settings.imageClipboardEnabled,
         minClipboardChars: settings.minClipboardChars,
         menuAutoHideSec: settings.menuAutoHideSec,
+        launchAtLogin: settings.launchAtLogin,
         targetLang: settings.targetLang,
         secondaryLang: settings.secondaryLang,
         summaryStyle: settings.summaryStyle,
@@ -319,17 +351,31 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
     }
   }
 
+  const starredCount = useMemo(() => history.filter((i) => i.starred).length, [history])
+
   const filteredHistory = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return history
-    return history.filter(
-      (item) =>
+    return history.filter((item) => {
+      if (onlyStarred && !item.starred) return false
+      if (!q) return true
+      return (
         item.actionName.toLowerCase().includes(q) ||
         item.sourceText.toLowerCase().includes(q) ||
         item.resultText.toLowerCase().includes(q) ||
-        item.providerLabel.toLowerCase().includes(q),
+        item.providerLabel.toLowerCase().includes(q)
+      )
+    })
+  }, [history, query, onlyStarred])
+
+  async function handleExportList() {
+    if (filteredHistory.length === 0) return
+    const md = buildMarkdownExport(filteredHistory)
+    const ok = await window.pet.exportMarkdown(
+      md,
+      `桌宠AI记录-${new Date().toISOString().slice(0, 10)}.md`,
     )
-  }, [history, query])
+    if (ok) flashToast('已导出为 Markdown 文档')
+  }
 
   if (!settings) {
     return (
@@ -347,13 +393,12 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
 
   return (
     <div className="hub-shell">
-      {/* 左侧导航栏 */}
       <aside className="hub-sidebar">
         <div className="hub-brand">
           <div className="hub-logo">✦</div>
           <div>
             <h1>桌宠 AI</h1>
-            <p>智能桌面助手 v2.0</p>
+            <p>智能桌面助手 v0.3</p>
           </div>
         </div>
 
@@ -387,7 +432,6 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
         </div>
       </aside>
 
-      {/* 右侧主工作区 */}
       <main className="hub-main">
         {toast && (
           <div className="hub-toast" role="status">
@@ -403,7 +447,7 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
             <header className="pane-head">
               <div>
                 <h2>模型与智能路由</h2>
-                <p>支持多云端服务商独立加密存钥，短文本低延迟走本地，长文本与故障回退走云端。</p>
+                <p>支持多云端服务商独立加密存钥、本地/云端智能故障回退，以及多模态识图独立通道。</p>
               </div>
               <div className="pane-actions">
                 <button type="button" disabled={busy} onClick={() => void handleDetect()}>
@@ -548,6 +592,36 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
             </section>
 
             <section className="hub-card">
+              <h3>多模态截图识图专用通道（Ctrl+Alt+S / 剪贴板图片）</h3>
+              <div className="form-grid-2">
+                <label>
+                  识图服务通道（当文本主模型如 DeepSeek 不支持图片时，可单独指定视觉通道）
+                  <select
+                    value={settings.visionChannel}
+                    onChange={(e) => setSettings({ ...settings, visionChannel: e.target.value })}
+                  >
+                    <option value="follow">跟随当前主路由通道</option>
+                    <option value="ollama">本地 Ollama 视觉模型</option>
+                    {settings.cloudProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        云端 · {p.name} {p.hasApiKey ? '（已配密钥）' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label>
+                  识图专用模型名（留空则使用所选通道的模型）
+                  <input
+                    value={settings.visionModel}
+                    placeholder="例如 gpt-4o-mini / Qwen/Qwen2.5-VL-72B-Instruct / minicpm-v"
+                    onChange={(e) => setSettings({ ...settings, visionModel: e.target.value })}
+                  />
+                </label>
+              </div>
+            </section>
+
+            <section className="hub-card">
               <h3>本地 Ollama 配置</h3>
               <div className="form-grid-2">
                 <label>
@@ -591,11 +665,7 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                 <p>自由定制内置动作或新建专属快捷指令，保存后在剪贴板菜单中即时生效。</p>
               </div>
               <div className="pane-actions">
-                <button
-                  type="button"
-                  className="primary"
-                  onClick={() => setCreatingCustom(true)}
-                >
+                <button type="button" className="primary" onClick={() => setCreatingCustom(true)}>
                   + 新建自定义动作
                 </button>
               </div>
@@ -616,7 +686,15 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                     <span className="workshop-icon">{item.icon}</span>
                     <div className="workshop-meta">
                       <strong>{item.name}</strong>
-                      <span>{item.builtin ? (item.customized ? '内置 · 已定制' : '内置默认') : item.enabled ? '自定义 · 已启用' : '自定义 · 已停用'}</span>
+                      <span>
+                        {item.builtin
+                          ? item.customized
+                            ? '内置 · 已定制'
+                            : '内置默认'
+                          : item.enabled
+                            ? '自定义 · 已启用'
+                            : '自定义 · 已停用'}
+                      </span>
                     </div>
                   </button>
                 ))}
@@ -631,7 +709,7 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                         动作名称（显示在快捷菜单）
                         <input
                           value={customForm.name}
-                          placeholder="例如：提取待办 / 转成 JSON / 写单测"
+                          placeholder="例如：提取待办 / 转成表格 / 写单测"
                           onChange={(e) => setCustomForm({ ...customForm, name: e.target.value })}
                         />
                       </label>
@@ -661,7 +739,9 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                       />
                     </label>
                     <div className="editor-bar">
-                      <span className="var-hint">支持变量：{'{{text}}'} {'{{target_lang}}'} {'{{style}}'}</span>
+                      <span className="var-hint">
+                        支持变量：{'{{text}}'} {'{{target_lang}}'} {'{{style}}'}
+                      </span>
                       <div className="pane-actions">
                         <button type="button" onClick={() => setCreatingCustom(false)}>
                           取消
@@ -773,8 +853,8 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
           <div className="hub-pane">
             <header className="pane-head">
               <div>
-                <h2>历史记录（{history.length}）</h2>
-                <p>自动保存最近的总结、翻译与对话结果，支持全文检索或重新投送到桌宠气泡继续追问。</p>
+                <h2>历史记录与收藏（{history.length}）</h2>
+                <p>支持星标收藏重要回复、导出为本地 Markdown 文档，或重新投送到桌宠气泡继续追问。</p>
               </div>
               <div className="pane-actions">
                 <input
@@ -783,20 +863,57 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                   placeholder="搜索原文、结果或模型…"
                   onChange={(e) => setQuery(e.target.value)}
                 />
-                {history.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void window.pet.clearHistory().then(setHistory)}
-                  >
-                    清空全部
+                {filteredHistory.length > 0 && (
+                  <button type="button" onClick={() => void handleExportList()}>
+                    导出 Markdown
                   </button>
                 )}
               </div>
             </header>
 
+            <div className="filter-bar">
+              <div className="preset-pills">
+                <button
+                  type="button"
+                  className={`preset-pill${!onlyStarred ? ' is-active' : ''}`}
+                  onClick={() => setOnlyStarred(false)}
+                >
+                  全部 ({history.length})
+                </button>
+                <button
+                  type="button"
+                  className={`preset-pill${onlyStarred ? ' is-active' : ''}`}
+                  onClick={() => setOnlyStarred(true)}
+                >
+                  ★ 已收藏 ({starredCount})
+                </button>
+              </div>
+
+              {history.length > 0 && (
+                <div className="pane-actions">
+                  {starredCount > 0 && history.length > starredCount && (
+                    <button
+                      type="button"
+                      className="btn-sm"
+                      onClick={() => void window.pet.clearHistory(true).then(setHistory)}
+                    >
+                      仅清理未收藏
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-sm btn-danger"
+                    onClick={() => void window.pet.clearHistory(false).then(setHistory)}
+                  >
+                    清空全部
+                  </button>
+                </div>
+              )}
+            </div>
+
             {filteredHistory.length === 0 ? (
               <div className="hub-empty">
-                <p>{query ? '没有匹配的历史记录。' : '还没有生成记录，复制一段文字试试吧！'}</p>
+                <p>{query || onlyStarred ? '没有匹配的记录。' : '还没有生成记录，复制一段文字或按 Ctrl+Alt+S 截屏试试吧！'}</p>
               </div>
             ) : (
               <div className="history-list">
@@ -804,10 +921,21 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                   <article key={item.id} className="hub-card history-card">
                     <div className="history-head">
                       <div className="history-badges">
+                        <button
+                          type="button"
+                          className={`btn-sm${item.starred ? ' is-active' : ' btn-ghost'}`}
+                          title={item.starred ? '取消收藏' : '收藏'}
+                          onClick={() => void window.pet.toggleStarHistory(item.id).then(setHistory)}
+                        >
+                          {item.starred ? '★ 已收藏' : '☆ 收藏'}
+                        </button>
                         <span className="action-tag">{item.actionName}</span>
                         <span className="model-tag">{item.providerLabel}</span>
                         {item.durationMs > 0 && (
-                          <span className="time-tag">{(item.durationMs / 1000).toFixed(1)}s</span>
+                          <span className="time-tag">
+                            {item.firstTokenMs ? `首字 ${(item.firstTokenMs / 1000).toFixed(2)}s · ` : ''}
+                            {(item.durationMs / 1000).toFixed(1)}s
+                          </span>
                         )}
                         <span className="time-tag">{formatTime(item.createdAt)}</span>
                       </div>
@@ -827,7 +955,7 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                             flashToast('已复制结果到剪贴板')
                           }}
                         >
-                          复制结果
+                          复制
                         </button>
                         <button
                           type="button"
@@ -838,7 +966,12 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                         </button>
                       </div>
                     </div>
-                    <div className="history-source">原文：{item.sourceText}</div>
+                    <div className="history-source-row">
+                      {item.imageThumbnail && (
+                        <img src={item.imageThumbnail} alt="历史截图" className="history-thumb" />
+                      )}
+                      <div className="history-source">原文：{item.sourceText}</div>
+                    </div>
                     <div className="history-result">
                       <MarkdownView text={item.resultText} />
                     </div>
@@ -854,7 +987,7 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
             <header className="pane-head">
               <div>
                 <h2>桌宠外观与系统偏好</h2>
-                <p>切换桌宠皮肤、配置双向智能互译语种、调整剪贴板监听灵敏度。</p>
+                <p>切换桌宠形象与尺寸、配置图文剪贴板监听、双向翻译语种与开机自启。</p>
               </div>
               <div className="pane-actions">
                 <button
@@ -873,7 +1006,21 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
             </header>
 
             <section className="hub-card">
-              <h3>桌宠角色形象</h3>
+              <div className="card-head-row">
+                <h3>桌宠角色形象与尺寸</h3>
+                <div className="preset-pills">
+                  {SCALE_OPTIONS.map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      className={`preset-pill${settings.petScale === sc.id ? ' is-active' : ''}`}
+                      onClick={() => setSettings({ ...settings, petScale: sc.id })}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="skin-grid">
                 {SKIN_OPTIONS.map((opt) => (
                   <button
@@ -888,7 +1035,7 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                       <small className={spriteInfo?.available ? 'ok-text' : 'muted-text'}>
                         {spriteInfo?.available
                           ? `已检测到素材 (${spriteInfo.frames.idle.length} 帧待机)`
-                          : '未检测到 pets/original/，将自动回退星灵猫'}
+                          : '未检测到 pets/original/，自动回退星灵猫'}
                       </small>
                     )}
                   </button>
@@ -897,10 +1044,10 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
             </section>
 
             <section className="hub-card">
-              <h3>剪贴板监听与防打扰</h3>
+              <h3>剪贴板监听、防打扰与系统启动</h3>
               <div className="form-grid-3">
                 <label className="switch-row">
-                  <span>自动监听系统剪贴板</span>
+                  <span>自动监听文本剪贴板</span>
                   <input
                     type="checkbox"
                     checked={settings.clipboardEnabled}
@@ -908,6 +1055,26 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
                   />
                 </label>
 
+                <label className="switch-row">
+                  <span>自动响应截图剪贴板</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.imageClipboardEnabled}
+                    onChange={(e) => setSettings({ ...settings, imageClipboardEnabled: e.target.checked })}
+                  />
+                </label>
+
+                <label className="switch-row">
+                  <span>登录 Windows 时自动启动</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.launchAtLogin}
+                    onChange={(e) => setSettings({ ...settings, launchAtLogin: e.target.checked })}
+                  />
+                </label>
+              </div>
+
+              <div className="form-grid-2">
                 <label>
                   自动触发最少字数
                   <input
@@ -971,11 +1138,15 @@ export function Hub({ initialTab = 'models' }: { initialTab?: HubTab }) {
               <h3>全局快捷键与运行诊断日志</h3>
               <div className="hotkey-row">
                 <span>
-                  <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> 手动读取剪贴板唤出菜单
+                  <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> 剪贴板动作菜单
                 </span>
                 <span>
-                  <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> 直接唤出桌宠提问框
+                  <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>S</kbd> 框选屏幕识图
                 </span>
+                <span>
+                  <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> 桌宠自由提问
+                </span>
+                <span>右键点击桌宠：番茄专注计时 / 一键换装 / 免打扰</span>
               </div>
               {logs.length > 0 && (
                 <pre className="log-box">

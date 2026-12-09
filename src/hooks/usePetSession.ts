@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { formatJsonText } from '../../shared/language'
 import type {
   ActionId,
   AppSettingsView,
@@ -6,8 +7,11 @@ import type {
   ClipboardPayload,
   HistoryEntry,
   HubTab,
+  ImagePayload,
+  PetSkinId,
   PetState,
   PromptView,
+  VisionActionId,
 } from '../../shared/types'
 
 export type { PetState }
@@ -19,12 +23,16 @@ export interface BubbleState {
   error: boolean
   truncated: boolean
   pinned: boolean
+  starred: boolean
+  historyId?: string
+  imageThumbnail?: string
   turns: number
   canRegenerate: boolean
   autoFocusInput?: boolean
   needsSetup?: boolean
   providerLabel?: string
   durationMs?: number
+  firstTokenMs?: number
 }
 
 interface LastRequestContext {
@@ -32,8 +40,12 @@ interface LastRequestContext {
   text: string
   title: string
   truncated: boolean
+  imageDataUrl?: string
+  imageThumbnail?: string
   conversation?: ChatMessage[]
 }
+
+const SKIN_CYCLE: PetSkinId[] = ['neko', 'mochi', 'shiba']
 
 export function usePetSession(enabled = true) {
   const [petState, setPetState] = useState<PetState>('idle')
@@ -41,14 +53,26 @@ export function usePetSession(enabled = true) {
   const [prompts, setPrompts] = useState<PromptView[]>([])
   const [menuOpen, setMenuOpen] = useState(false)
   const [clip, setClip] = useState<ClipboardPayload | null>(null)
+  const [imageClip, setImageClip] = useState<ImagePayload | null>(null)
   const [bubble, setBubble] = useState<BubbleState | null>(null)
+  const [externalToast, setExternalToast] = useState<string | null>(null)
 
   const requestRef = useRef<string | null>(null)
   const bubbleRef = useRef<BubbleState | null>(null)
+  const activeImageRef = useRef<ImagePayload | null>(null)
   const conversationRef = useRef<ChatMessage[]>([])
   const lastRequestRef = useRef<LastRequestContext | null>(null)
+  const toastTimerRef = useRef<number | null>(null)
 
   bubbleRef.current = bubble
+
+  const showPetToast = useCallback((msg: string, durationMs = 3200) => {
+    setExternalToast(msg)
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => {
+      setExternalToast(null)
+    }, durationMs)
+  }, [])
 
   const refreshPrompts = useCallback(async () => {
     try {
@@ -56,6 +80,12 @@ export function usePetSession(enabled = true) {
       setPrompts(list)
     } catch {
       // 忽略瞬态读取失败
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
     }
   }, [])
 
@@ -81,6 +111,7 @@ export function usePetSession(enabled = true) {
           error: false,
           truncated: false,
           pinned: false,
+          starred: false,
           turns: 1,
           canRegenerate: false,
           needsSetup: true,
@@ -102,11 +133,12 @@ export function usePetSession(enabled = true) {
           setMenuOpen(false)
           setBubble({
             title: '剪贴板为空',
-            text: '当前剪贴板没有文本内容，你也可以直接在下方输入框向我提问。',
+            text: '当前剪贴板没有文本或图片，你也可以直接在下方输入框向我提问，或按 `Ctrl+Alt+S` 框选屏幕识图。',
             streaming: false,
             error: false,
             truncated: false,
             pinned: false,
+            starred: false,
             turns: 0,
             canRegenerate: false,
             autoFocusInput: true,
@@ -114,20 +146,33 @@ export function usePetSession(enabled = true) {
         }
         return
       }
+      setImageClip(null)
       setClip(payload)
       void refreshPrompts()
       setMenuOpen(true)
       setPetState((state) => (state === 'thinking' ? state : 'notice'))
     }
 
+    const showImage = (payload: ImagePayload) => {
+      if (payload.source === 'clipboard' && (bubbleRef.current?.pinned || bubbleRef.current?.streaming)) {
+        return
+      }
+      setClip(null)
+      setImageClip(payload)
+      activeImageRef.current = payload
+      setMenuOpen(true)
+      setPetState((state) => (state === 'thinking' ? state : 'notice'))
+    }
+
     const offClip = window.pet.onClipboard((payload) => {
-      // 若当前气泡被用户钉住或正在流式输出，则不打断阅读（除非手动按快捷键）
       if (bubbleRef.current?.pinned || bubbleRef.current?.streaming) return
       showClip(payload, false)
     })
+    const offClipImg = window.pet.onClipboardImage(showImage)
     const offHotkey = window.pet.onHotkey((payload) => showClip(payload, true))
     const offChat = window.pet.onOpenChat(() => {
       setMenuOpen(false)
+      activeImageRef.current = null
       conversationRef.current = []
       setBubble({
         title: '向桌宠提问',
@@ -136,6 +181,7 @@ export function usePetSession(enabled = true) {
         error: false,
         truncated: false,
         pinned: false,
+        starred: false,
         turns: 0,
         canRegenerate: false,
         autoFocusInput: true,
@@ -145,8 +191,17 @@ export function usePetSession(enabled = true) {
       setSettings(next)
       void refreshPrompts()
     })
+    const offHistoryChanged = window.pet.onHistoryChanged((items) => {
+      const currentHid = bubbleRef.current?.historyId
+      if (!currentHid) return
+      const matched = items.find((i) => i.id === currentHid)
+      if (matched) {
+        setBubble((cur) => (cur ? { ...cur, starred: Boolean(matched.starred) } : cur))
+      }
+    })
     const offOpenHistory = window.pet.onOpenHistoryEntry((entry: HistoryEntry) => {
       setMenuOpen(false)
+      activeImageRef.current = null
       conversationRef.current = [
         { role: 'user', content: entry.sourceText },
         { role: 'assistant', content: entry.resultText },
@@ -164,10 +219,14 @@ export function usePetSession(enabled = true) {
         error: false,
         truncated: false,
         pinned: false,
+        starred: Boolean(entry.starred),
+        historyId: entry.id,
+        imageThumbnail: entry.imageThumbnail,
         turns: 1,
-        canRegenerate: true,
+        canRegenerate: !entry.imageThumbnail,
         providerLabel: entry.providerLabel,
         durationMs: entry.durationMs,
+        firstTokenMs: entry.firstTokenMs,
       })
     })
 
@@ -176,42 +235,48 @@ export function usePetSession(enabled = true) {
       setBubble((current) => (current ? { ...current, text: current.text + delta } : current))
     })
 
-    const offDone = window.pet.onDone(({ requestId, aborted, providerLabel, durationMs }) => {
-      if (requestId !== requestRef.current) return
-      requestRef.current = null
-      setBubble((current) => {
-        if (!current) return current
-        const finalContent = aborted
-          ? current.text
-            ? `${current.text}\n\n*（已停止生成）*`
-            : '*（已停止生成）*'
-          : current.text
-        if (!aborted && !finalContent.trim()) {
+    const offDone = window.pet.onDone(
+      ({ requestId, aborted, providerLabel, durationMs, firstTokenMs, historyEntry }) => {
+        if (requestId !== requestRef.current) return
+        requestRef.current = null
+        setBubble((current) => {
+          if (!current) return current
+          const finalContent = aborted
+            ? current.text
+              ? `${current.text}\n\n*（已停止生成）*`
+              : '*（已停止生成）*'
+            : current.text
+          if (!aborted && !finalContent.trim()) {
+            return {
+              ...current,
+              text: '模型没有返回有效文本。',
+              streaming: false,
+              error: true,
+              providerLabel,
+              durationMs,
+              firstTokenMs,
+            }
+          }
+          if (!aborted && finalContent.trim()) {
+            conversationRef.current = [
+              ...conversationRef.current,
+              { role: 'assistant', content: finalContent },
+            ]
+          }
           return {
             ...current,
-            text: '模型没有返回有效文本。',
+            text: finalContent,
             streaming: false,
-            error: true,
             providerLabel,
             durationMs,
+            firstTokenMs,
+            historyId: historyEntry?.id ?? current.historyId,
+            starred: Boolean(historyEntry?.starred),
           }
-        }
-        if (!aborted && finalContent.trim()) {
-          conversationRef.current = [
-            ...conversationRef.current,
-            { role: 'assistant', content: finalContent },
-          ]
-        }
-        return {
-          ...current,
-          text: finalContent,
-          streaming: false,
-          providerLabel,
-          durationMs,
-        }
-      })
-      setPetState(aborted ? 'idle' : 'success')
-    })
+        })
+        setPetState(aborted ? 'idle' : 'success')
+      },
+    )
 
     const offError = window.pet.onError(({ requestId, message, needsSetup }) => {
       if (requestId !== requestRef.current) return
@@ -223,18 +288,22 @@ export function usePetSession(enabled = true) {
         error: true,
         truncated: current?.truncated ?? false,
         pinned: current?.pinned ?? false,
+        starred: false,
+        imageThumbnail: current?.imageThumbnail,
         turns: current?.turns ?? 1,
         canRegenerate: Boolean(lastRequestRef.current),
-        needsSetup: needsSetup ?? /控制台|设置|API Key|Ollama|没有可用的模型/.test(message),
+        needsSetup: needsSetup ?? /控制台|设置|API Key|Ollama|没有可用的|识图专用通道/.test(message),
       }))
       setPetState('error')
     })
 
     return () => {
       offClip()
+      offClipImg()
       offHotkey()
       offChat()
       offSettings()
+      offHistoryChanged()
       offOpenHistory()
       offToken()
       offDone()
@@ -266,58 +335,66 @@ export function usePetSession(enabled = true) {
     return () => window.removeEventListener('keydown', onKey)
   }, [enabled, menuOpen, bubble])
 
-  const dispatchRequest = useCallback(async (ctx: LastRequestContext, turnsCount: number, keepPinned = false) => {
-    if (requestRef.current) void window.pet.abort(requestRef.current)
-    const requestId = crypto.randomUUID()
-    requestRef.current = requestId
-    lastRequestRef.current = ctx
+  const dispatchRequest = useCallback(
+    async (ctx: LastRequestContext, turnsCount: number, keepPinned = false) => {
+      if (requestRef.current) void window.pet.abort(requestRef.current)
+      const requestId = crypto.randomUUID()
+      requestRef.current = requestId
+      lastRequestRef.current = ctx
 
-    setMenuOpen(false)
-    setPetState('thinking')
-    setBubble({
-      title: ctx.title,
-      text: '',
-      streaming: true,
-      error: false,
-      truncated: ctx.truncated,
-      pinned: keepPinned,
-      turns: turnsCount,
-      canRegenerate: true,
-    })
-
-    try {
-      await window.pet.runAction({
-        requestId,
-        action: ctx.action,
-        text: ctx.text,
-        conversation: ctx.conversation,
-      })
-    } catch (err) {
-      requestRef.current = null
-      setPetState('error')
+      setMenuOpen(false)
+      setPetState('thinking')
       setBubble({
         title: ctx.title,
-        text: err instanceof Error ? err.message : '请求未能发出',
-        streaming: false,
-        error: true,
+        text: '',
+        streaming: true,
+        error: false,
         truncated: ctx.truncated,
         pinned: keepPinned,
+        starred: false,
+        imageThumbnail: ctx.imageThumbnail,
         turns: turnsCount,
         canRegenerate: true,
-        needsSetup: true,
       })
-    }
-  }, [])
+
+      try {
+        await window.pet.runAction({
+          requestId,
+          action: ctx.action,
+          text: ctx.text,
+          imageDataUrl: ctx.imageDataUrl,
+          imageThumbnail: ctx.imageThumbnail,
+          conversation: ctx.conversation,
+        })
+      } catch (err) {
+        requestRef.current = null
+        setPetState('error')
+        setBubble({
+          title: ctx.title,
+          text: err instanceof Error ? err.message : '请求未能发出',
+          streaming: false,
+          error: true,
+          truncated: ctx.truncated,
+          pinned: keepPinned,
+          starred: false,
+          imageThumbnail: ctx.imageThumbnail,
+          turns: turnsCount,
+          canRegenerate: true,
+          needsSetup: true,
+        })
+      }
+    },
+    [],
+  )
 
   const run = useCallback(
     async (action: ActionId) => {
       if (!clip?.text.trim()) return
       const promptMeta = prompts.find((p) => p.id === action)
       const title =
-        action === 'translate'
-          ? `译为${clip.suggestedTargetLang}`
-          : promptMeta?.name ?? '处理结果'
+        action === 'translate' ? `译为${clip.suggestedTargetLang}` : promptMeta?.name ?? '处理结果'
 
+      activeImageRef.current = null
       conversationRef.current = [{ role: 'user', content: `[${title}]\n${clip.text}` }]
       await dispatchRequest(
         {
@@ -333,10 +410,123 @@ export function usePetSession(enabled = true) {
     [clip, prompts, dispatchRequest],
   )
 
+  const formatJson = useCallback(() => {
+    if (!clip?.text) return
+    const formatted = formatJsonText(clip.text)
+    if (!formatted) return
+    setMenuOpen(false)
+    activeImageRef.current = null
+    conversationRef.current = [
+      { role: 'user', content: clip.text },
+      { role: 'assistant', content: `\`\`\`json\n${formatted}\n\`\`\`` },
+    ]
+    setPetState('success')
+    setBubble({
+      title: 'JSON 格式化',
+      text: `\`\`\`json\n${formatted}\n\`\`\``,
+      streaming: false,
+      error: false,
+      truncated: clip.truncated,
+      pinned: bubbleRef.current?.pinned ?? false,
+      starred: false,
+      turns: 1,
+      canRegenerate: false,
+      providerLabel: '本地瞬时工具 · 0 Token',
+      durationMs: 1,
+    })
+  }, [clip])
+
+  const runVision = useCallback(
+    async (action: VisionActionId) => {
+      const img = imageClip ?? activeImageRef.current
+      if (!img) return
+      activeImageRef.current = img
+      const titles: Record<VisionActionId, string> = {
+        vision_ocr: '提取图中文字',
+        vision_translate: '翻译图中文字',
+        vision_explain: '解析截图/报错',
+      }
+      conversationRef.current = [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: `[${titles[action]}]` },
+            { type: 'image_url', image_url: { url: img.dataUrl } },
+          ],
+        },
+      ]
+      await dispatchRequest(
+        {
+          action,
+          text: '',
+          title: titles[action],
+          truncated: false,
+          imageDataUrl: img.dataUrl,
+          imageThumbnail: img.thumbnailUrl,
+        },
+        1,
+        bubbleRef.current?.pinned ?? false,
+      )
+    },
+    [imageClip, dispatchRequest],
+  )
+
+  const openVisionAsk = useCallback(() => {
+    const img = imageClip ?? activeImageRef.current
+    if (!img) return
+    activeImageRef.current = img
+    setMenuOpen(false)
+    conversationRef.current = []
+    setPetState('idle')
+    setBubble({
+      title: '看图提问',
+      text: '',
+      streaming: false,
+      error: false,
+      truncated: false,
+      pinned: false,
+      starred: false,
+      imageThumbnail: img.thumbnailUrl,
+      turns: 0,
+      canRegenerate: false,
+      autoFocusInput: true,
+    })
+  }, [imageClip])
+
   const sendChat = useCallback(
     async (question: string) => {
       const trimmed = question.trim()
       if (!trimmed) return
+
+      const pendingImage =
+        conversationRef.current.length === 0 && activeImageRef.current
+          ? activeImageRef.current
+          : null
+
+      if (pendingImage) {
+        const firstUserMsg: ChatMessage = {
+          role: 'user',
+          content: [
+            { type: 'text', text: trimmed },
+            { type: 'image_url', image_url: { url: pendingImage.dataUrl } },
+          ],
+        }
+        conversationRef.current = [firstUserMsg]
+        await dispatchRequest(
+          {
+            action: 'chat',
+            text: trimmed,
+            title: '看图提问',
+            truncated: false,
+            imageDataUrl: pendingImage.dataUrl,
+            imageThumbnail: pendingImage.thumbnailUrl,
+          },
+          1,
+          bubbleRef.current?.pinned ?? false,
+        )
+        return
+      }
+
       const nextHistory: ChatMessage[] = [...conversationRef.current, { role: 'user', content: trimmed }]
       conversationRef.current = nextHistory
       const userTurnCount = nextHistory.filter((m) => m.role === 'user').length
@@ -348,6 +538,7 @@ export function usePetSession(enabled = true) {
           text: trimmed,
           title,
           truncated: false,
+          imageThumbnail: bubbleRef.current?.imageThumbnail,
           conversation: nextHistory,
         },
         userTurnCount,
@@ -360,7 +551,6 @@ export function usePetSession(enabled = true) {
   const regenerate = useCallback(async () => {
     const last = lastRequestRef.current
     if (!last) return
-    // 若最后一条会话是上一次的 assistant 回复，移除后再重试
     if (
       conversationRef.current.length > 0 &&
       conversationRef.current[conversationRef.current.length - 1]?.role === 'assistant'
@@ -389,9 +579,16 @@ export function usePetSession(enabled = true) {
     setBubble((cur) => (cur ? { ...cur, pinned: !cur.pinned } : cur))
   }, [])
 
+  const toggleStar = useCallback(async () => {
+    const hid = bubbleRef.current?.historyId
+    if (!hid) return
+    await window.pet.toggleStarHistory(hid)
+  }, [])
+
   const closeBubble = useCallback(() => {
     if (requestRef.current) void window.pet.abort(requestRef.current)
     setBubble(null)
+    activeImageRef.current = null
     conversationRef.current = []
   }, [])
 
@@ -401,6 +598,7 @@ export function usePetSession(enabled = true) {
       setBubble((cur) => (cur ? { ...cur, autoFocusInput: true } : cur))
       return
     }
+    activeImageRef.current = null
     conversationRef.current = []
     setBubble({
       title: '向桌宠提问',
@@ -409,17 +607,52 @@ export function usePetSession(enabled = true) {
       error: false,
       truncated: false,
       pinned: false,
+      starred: false,
       turns: 0,
       canRegenerate: false,
       autoFocusInput: true,
     })
   }, [])
 
+  const startSnip = useCallback(() => {
+    setMenuOpen(false)
+    void window.pet.startSnip()
+  }, [])
+
+  const cycleSkin = useCallback(async () => {
+    const cur = settings?.petSkin ?? 'neko'
+    const idx = SKIN_CYCLE.indexOf(cur)
+    const nextSkin = SKIN_CYCLE[(idx + 1) % SKIN_CYCLE.length] ?? 'neko'
+    const names: Record<PetSkinId, string> = {
+      neko: '星灵猫',
+      mochi: '糯米团',
+      shiba: '豆眉柴柴',
+      sprite: '原创序列帧',
+    }
+    const updated = await window.pet.saveSettings({ petSkin: nextSkin })
+    setSettings(updated)
+    showPetToast(`已切换为「${names[nextSkin]}」✦`, 1800)
+  }, [settings, showPetToast])
+
   const toggleClipboard = useCallback(async () => {
     const nextEnabled = !(settings?.clipboardEnabled ?? true)
     const updated = await window.pet.saveSettings({ clipboardEnabled: nextEnabled })
     setSettings(updated)
-  }, [settings])
+    showPetToast(nextEnabled ? '已恢复剪贴板自动监听 🔔' : '已开启免打扰（暂停自动弹窗）🔕', 2000)
+  }, [settings, showPetToast])
+
+  const celebratePomodoro = useCallback(
+    (finishedPhase: 'focus' | 'break') => {
+      setPetState('success')
+      showPetToast(
+        finishedPhase === 'focus'
+          ? '🍅 专注达成！站起来活动一下喝口水吧～'
+          : '☕ 小憩结束，准备继续冲刺吧！',
+        4200,
+      )
+    },
+    [showPetToast],
+  )
 
   const openHub = useCallback((tab: HubTab = 'models') => {
     void window.pet.openHub(tab)
@@ -430,18 +663,27 @@ export function usePetSession(enabled = true) {
     settings,
     prompts,
     clip,
+    imageClip,
     menuOpen,
     bubble,
+    externalToast,
     run,
+    formatJson,
+    runVision,
+    openVisionAsk,
     sendChat,
     regenerate,
     ignore,
     stop,
     copyResult,
     togglePin,
+    toggleStar,
     closeBubble,
     openChatBubble,
+    startSnip,
+    cycleSkin,
     toggleClipboard,
+    celebratePomodoro,
     openHub,
   }
 }

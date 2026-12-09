@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { analyzeText, detectCodeSnippet, resolveTranslationTarget } from '../shared/language'
+import {
+  analyzeText,
+  detectCodeSnippet,
+  detectValidJson,
+  formatJsonText,
+  resolveTranslationTarget,
+} from '../shared/language'
 
 describe('analyzeText & bidirectional translation', () => {
   it('translates Chinese into secondary language (English) when primary target is Chinese', () => {
@@ -39,5 +45,12 @@ describe('analyzeText & bidirectional translation', () => {
   it('handles custom primary/secondary language pairs cleanly', () => {
     expect(resolveTranslationTarget(0.8, '中文', '日文')).toBe('日文')
     expect(resolveTranslationTarget(0.02, '中文', '日文')).toBe('中文')
+  })
+
+  it('detects and pretty-prints valid JSON payloads locally', () => {
+    expect(detectValidJson('{"name":"pet","version":3}')).toBe(true)
+    expect(detectValidJson('not json {')).toBe(false)
+    expect(formatJsonText('{"a":1,"b":[2,3]}')).toBe('{\n  "a": 1,\n  "b": [\n    2,\n    3\n  ]\n}')
+    expect(analyzeText('{"ok":true}').isJson).toBe(true)
   })
 })

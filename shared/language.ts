@@ -5,6 +5,7 @@ export interface TextAnalysis {
   cjkRatio: number
   latinRatio: number
   isLikelyCode: boolean
+  isJson: boolean
   suggestedTargetLang: string
   recommendedAction: BuiltinActionId
 }
@@ -21,19 +22,34 @@ const CODE_LINE_PATTERNS = [
   /=>\s*[{(]?|;\s*$/,
 ]
 
+export function detectValidJson(text: string): boolean {
+  const trimmed = text.trim()
+  if (trimmed.length < 2 || trimmed.length > 200_000) return false
+  const startsObj = trimmed.startsWith('{') && trimmed.endsWith('}')
+  const startsArr = trimmed.startsWith('[') && trimmed.endsWith(']')
+  if (!startsObj && !startsArr) return false
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    return typeof parsed === 'object' && parsed !== null
+  } catch {
+    return false
+  }
+}
+
+export function formatJsonText(text: string): string | null {
+  if (!detectValidJson(text)) return null
+  try {
+    return JSON.stringify(JSON.parse(text.trim()), null, 2)
+  } catch {
+    return null
+  }
+}
+
 export function detectCodeSnippet(text: string): boolean {
   const trimmed = text.trim()
   if (trimmed.length < 12) return false
-
-  // Fenced code blocks or JSON object/array structures
+  if (detectValidJson(trimmed)) return true
   if (/^```[\s\S]*```$/m.test(trimmed)) return true
-  if (
-    ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-      (trimmed.startsWith('[') && trimmed.endsWith(']'))) &&
-    /"[^"]+"\s*:/.test(trimmed)
-  ) {
-    return true
-  }
 
   const lines = trimmed.split(/\r?\n/).filter((line) => line.trim().length > 0)
   let codeSignals = 0
@@ -66,7 +82,6 @@ export function resolveTranslationTarget(
     return secondary
   }
   if (!primaryIsChinese && !sourceIsChinese && /英|english|en/i.test(primary) && cjkRatio < 0.08) {
-    // 源文本已经是纯拉丁字母且主目标语言设成了英文时，自动翻成副目标语言
     return secondary
   }
   return primary
@@ -85,7 +100,8 @@ export function analyzeText(
 
   const cjkRatio = cjkCount / total
   const latinRatio = latinCount / total
-  const isLikelyCode = detectCodeSnippet(text)
+  const isJson = detectValidJson(text)
+  const isLikelyCode = isJson || detectCodeSnippet(text)
 
   let kind: TextKind = 'mixed'
   if (isLikelyCode) kind = 'code'
@@ -110,6 +126,7 @@ export function analyzeText(
     cjkRatio,
     latinRatio,
     isLikelyCode,
+    isJson,
     suggestedTargetLang,
     recommendedAction,
   }

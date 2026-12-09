@@ -1,14 +1,16 @@
-import { app, BrowserWindow, clipboard, ipcMain, screen } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, screen } from 'electron'
+import { writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type {
   ChatMessage,
   CustomActionInput,
   HubTab,
+  ImagePayload,
   ProviderProbe,
   RunActionRequest,
   SettingsPatch,
 } from '../shared/types'
-import { defaultPrompts, isBuiltinAction, listPromptViews } from './ai/prompt'
+import { defaultPrompts, isBuiltinAction, isVisionAction, listPromptViews } from './ai/prompt'
 import type { AIService } from './ai/service'
 import { noteOwnClipboard } from './clipboard'
 import { getRecentLogs } from './logger'
@@ -23,13 +25,21 @@ import {
   removeCustomAction,
   setPromptOverride,
   setWindowPosition,
+  toggleHistoryStar,
   updateSettings,
   upsertCustomAction,
 } from './store'
-import { openHubWindow } from './windows/hubWindow'
+import { getHubWindow, openHubWindow } from './windows/hubWindow'
 import { PET_WINDOW_HEIGHT, PET_WINDOW_WIDTH, placePetWindow } from './windows/petWindow'
+import {
+  cancelSnipSession,
+  finishSnipSession,
+  getActiveSnipSource,
+  startSnipSession,
+} from './windows/snipWindow'
 
 const MAX_TEXT = 12_000
+const MAX_IMAGE_DATA_LEN = 10_000_000
 const MAX_TEMPLATE = 4_000
 const HUB_TABS: HubTab[] = ['models', 'prompts', 'history', 'preferences']
 
@@ -37,6 +47,7 @@ export interface IpcContext {
   getPetWindow: () => BrowserWindow | null
   aiService: AIService
   onSettingsUpdated: () => void
+  onImageCaptured: (payload: ImagePayload) => void
   broadcast: (channel: string, payload: unknown) => void
 }
 
@@ -63,11 +74,19 @@ function parseRunRequest(raw: unknown): RunActionRequest {
   if (typeof body.action !== 'string' || body.action.trim().length === 0) {
     throw new Error('缺少动作类型')
   }
-  if (typeof body.text !== 'string' || body.text.trim().length === 0) {
+
+  const action = body.action.trim()
+  const hasImage = typeof body.imageDataUrl === 'string' && body.imageDataUrl.startsWith('data:image/')
+  const text = typeof body.text === 'string' ? body.text : ''
+
+  if (!hasImage && !isVisionAction(action) && text.trim().length === 0) {
     throw new Error('输入内容不能为空')
   }
-  if (body.text.length > MAX_TEXT) {
+  if (text.length > MAX_TEXT) {
     throw new Error(`文本超过 ${MAX_TEXT} 字上限`)
+  }
+  if (hasImage && body.imageDataUrl!.length > MAX_IMAGE_DATA_LEN) {
+    throw new Error('截图体积过大，请缩小框选范围')
   }
 
   let conversation: ChatMessage[] | undefined
@@ -77,16 +96,30 @@ function parseRunRequest(raw: unknown): RunActionRequest {
         (m): m is ChatMessage =>
           Boolean(m) &&
           (m.role === 'user' || m.role === 'assistant' || m.role === 'system') &&
-          typeof m.content === 'string',
+          (typeof m.content === 'string' || Array.isArray(m.content)),
       )
       .slice(-16)
   }
 
   return {
     requestId: body.requestId,
-    action: body.action.trim(),
-    text: body.text,
+    action,
+    text,
+    imageDataUrl: hasImage ? body.imageDataUrl : undefined,
+    imageThumbnail:
+      typeof body.imageThumbnail === 'string' && body.imageThumbnail.startsWith('data:image/')
+        ? body.imageThumbnail.slice(0, 120_000)
+        : undefined,
     conversation,
+  }
+}
+
+function syncLoginItem(launchAtLogin: boolean): void {
+  if (!app.isPackaged) return
+  try {
+    app.setLoginItemSettings({ openAtLogin: launchAtLogin })
+  } catch {
+    // 某些受限系统策略环境忽略开机启动注册错误
   }
 }
 
@@ -102,6 +135,23 @@ export function registerIpc(ctx: IpcContext): void {
     ctx.aiService.abort(requestId)
   })
 
+  ipcMain.handle('snip:start', async () => {
+    await startSnipSession(ctx.getPetWindow)
+  })
+
+  ipcMain.handle('snip:source', () => getActiveSnipSource())
+
+  ipcMain.handle('snip:complete', (_event, dataUrl: unknown, width: unknown, height: unknown) => {
+    if (typeof dataUrl !== 'string') return
+    const w = typeof width === 'number' && Number.isFinite(width) ? Math.round(width) : 0
+    const h = typeof height === 'number' && Number.isFinite(height) ? Math.round(height) : 0
+    finishSnipSession(dataUrl, w, h, ctx.onImageCaptured)
+  })
+
+  ipcMain.handle('snip:cancel', () => {
+    cancelSnipSession()
+  })
+
   ipcMain.handle('settings:get', () => getSettingsView())
 
   ipcMain.handle('settings:dismiss-setup', () => {
@@ -113,7 +163,11 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle('settings:save', (_event, patch: unknown) => {
     if (!patch || typeof patch !== 'object') throw new Error('无效设置参数')
     ctx.aiService.invalidateCache()
-    const view = updateSettings(patch as SettingsPatch)
+    const typedPatch = patch as SettingsPatch
+    const view = updateSettings(typedPatch)
+    if (typeof typedPatch.launchAtLogin === 'boolean') {
+      syncLoginItem(view.launchAtLogin)
+    }
     ctx.onSettingsUpdated()
     ctx.broadcast('settings:changed', view)
     return view
@@ -183,6 +237,13 @@ export function registerIpc(ctx: IpcContext): void {
 
   ipcMain.handle('history:get', () => getHistory())
 
+  ipcMain.handle('history:star', (_event, id: unknown) => {
+    if (typeof id !== 'string') return getHistory()
+    const next = toggleHistoryStar(id)
+    ctx.broadcast('history:changed', next)
+    return next
+  })
+
   ipcMain.handle('history:delete', (_event, id: unknown) => {
     if (typeof id !== 'string') return getHistory()
     const next = deleteHistoryItem(id)
@@ -190,10 +251,33 @@ export function registerIpc(ctx: IpcContext): void {
     return next
   })
 
-  ipcMain.handle('history:clear', () => {
-    const next = clearHistoryItems()
+  ipcMain.handle('history:clear', (_event, keepStarred: unknown) => {
+    const next = clearHistoryItems(keepStarred === true)
     ctx.broadcast('history:changed', next)
     return next
+  })
+
+  ipcMain.handle('history:export-md', async (_event, markdown: unknown, suggestedName: unknown) => {
+    if (typeof markdown !== 'string' || !markdown.trim()) return false
+    const defaultPath =
+      typeof suggestedName === 'string' && suggestedName.trim()
+        ? suggestedName.trim()
+        : `桌宠AI导出-${new Date().toISOString().slice(0, 10)}.md`
+    const parent = getHubWindow() ?? ctx.getPetWindow() ?? undefined
+    const res = parent
+      ? await dialog.showSaveDialog(parent, {
+          title: '导出为 Markdown 文件',
+          defaultPath,
+          filters: [{ name: 'Markdown 文档', extensions: ['md'] }],
+        })
+      : await dialog.showSaveDialog({
+          title: '导出为 Markdown 文件',
+          defaultPath,
+          filters: [{ name: 'Markdown 文档', extensions: ['md'] }],
+        })
+    if (res.canceled || !res.filePath) return false
+    writeFileSync(res.filePath, markdown, 'utf8')
+    return true
   })
 
   ipcMain.handle('history:show-in-bubble', (_event, id: unknown) => {

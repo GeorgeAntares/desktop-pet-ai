@@ -15,13 +15,16 @@ import {
   getStoredData,
   pushHistory,
   resolveProfileApiKey,
+  type StoredData,
 } from '../store'
 import { createProvider } from './index'
-import { checkOllama } from './ollama'
+import { checkOllama, createOllamaProvider } from './ollama'
+import { createCloudProvider } from './openai-compat'
 import { probeCloud, probeModels } from './probe'
 import { resolveExecutionMessages } from './prompt'
 import { NoProviderError, planProviderChain } from './router'
 import { StreamTimeoutError } from './sse'
+import type { AIProvider } from './types'
 
 export interface AIServiceBroadcaster {
   onToken(event: TokenEvent): void
@@ -30,14 +33,23 @@ export interface AIServiceBroadcaster {
   onHistoryChanged(items: HistoryEntry[]): void
 }
 
-export function toUserMessage(err: unknown): string {
+export function toUserMessage(err: unknown, isVision = false): string {
   if (err instanceof NoProviderError) {
-    return '没有可用的模型。请在控制台填写云端 API Key，或启动本地 Ollama。'
+    return isVision
+      ? '没有可用的视觉模型。请在控制台「模型与路由」配置支持识图的云端模型或本地 Ollama 视觉模型。'
+      : '没有可用的模型。请在控制台填写云端 API Key，或启动本地 Ollama。'
   }
   if (err instanceof StreamTimeoutError) {
     return `${err.message}。请检查网络连接或更换响应更快的模型。`
   }
   const msg = err instanceof Error ? err.message : '未知错误'
+  if (
+    isVision &&
+    (/image_url|multimodal|vision|deserialize|unknown variant|content.*string/i.test(msg) ||
+      /\(400\)|\(422\)/.test(msg))
+  ) {
+    return '当前模型不支持图片输入（例如纯文本 deepseek-chat）。请在控制台「模型与路由 -> 识图专用通道」中指定支持视觉的模型（如 OpenAI gpt-4o-mini、SiliconFlow Qwen/Qwen2.5-VL-72B-Instruct 或本地 Ollama minicpm-v）。'
+  }
   if (/\(401\)/.test(msg)) return '云端 API Key 无效或未授权，请检查密钥设置。'
   if (/\(402\)/.test(msg)) return '云端账户余额不足，请检查服务商额度。'
   if (/\(403\)/.test(msg)) return '云端服务拒绝了本次请求（权限不足或地区受限）。'
@@ -46,7 +58,7 @@ export function toUserMessage(err: unknown): string {
   if (/fetch failed|ECONNREFUSED|ENOTFOUND|network/i.test(msg)) {
     return '连不上模型服务。请检查网络、Base URL，或确认 Ollama 已启动。'
   }
-  return msg.length > 200 ? `${msg.slice(0, 200)}…` : msg
+  return msg.length > 220 ? `${msg.slice(0, 220)}…` : msg
 }
 
 function isAbortError(err: unknown): boolean {
@@ -164,54 +176,117 @@ export class AIService {
     }
   }
 
+  private buildVisionCandidates(data: StoredData, ollamaOk: boolean): AIProvider[] {
+    const customModel = data.visionModel.trim()
+
+    if (data.visionChannel === 'ollama') {
+      if (!ollamaOk) throw new NoProviderError()
+      return [
+        createOllamaProvider({
+          baseUrl: data.ollamaBaseUrl,
+          model: customModel || data.ollamaModel,
+        }),
+      ]
+    }
+
+    if (data.visionChannel !== 'follow') {
+      const creds = effectiveCloudCredentials(data, data.visionChannel)
+      if (!creds.apiKey) throw new NoProviderError()
+      return [
+        createCloudProvider({
+          name: creds.profile.name,
+          baseUrl: creds.profile.baseUrl,
+          model: customModel || creds.profile.model,
+          apiKey: creds.apiKey,
+        }),
+      ]
+    }
+
+    // follow 模式：按当前激活通道，若设置了 visionModel 则覆盖模型名
+    const cloudCreds = effectiveCloudCredentials(data)
+    const plan = planProviderChain({
+      mode: data.routeMode,
+      textLength: 1000, // 视觉请求默认优先走高质量通道
+      ollamaHealthy: ollamaOk,
+      cloudConfigured: cloudCreds.apiKey.length > 0,
+      shortTextLimit: data.shortTextLimit,
+      enableFallback: data.enableFallback,
+    })
+    const chain = plan.fallback ? [plan.primary, plan.fallback] : [plan.primary]
+    return chain.map((kind) => {
+      const base = createProvider(kind, data, cloudCreds)
+      if (!customModel) return base
+      return kind === 'ollama'
+        ? createOllamaProvider({ baseUrl: data.ollamaBaseUrl, model: customModel })
+        : createCloudProvider({
+            name: cloudCreds.profile.name,
+            baseUrl: cloudCreds.profile.baseUrl,
+            model: customModel,
+            apiKey: cloudCreds.apiKey,
+          })
+    })
+  }
+
   async execute(req: RunActionRequest): Promise<void> {
     this.inflight.get(req.requestId)?.abort()
     const controller = new AbortController()
     this.inflight.set(req.requestId, controller)
     const startedAt = performance.now()
+    let isVisionRequest = Boolean(req.imageDataUrl)
 
     try {
       const data = getStoredData()
-      const cloudCreds = effectiveCloudCredentials(data)
       const healthy = await this.ollamaHealthy(data.ollamaBaseUrl)
 
-      const plan = planProviderChain({
-        mode: data.routeMode,
-        textLength: req.text.length,
-        ollamaHealthy: healthy,
-        cloudConfigured: cloudCreds.apiKey.length > 0,
-        shortTextLimit: data.shortTextLimit,
-        enableFallback: data.enableFallback,
-      })
-
-      const { actionName, messages } = resolveExecutionMessages({
+      const { actionName, messages, isVision } = resolveExecutionMessages({
         action: req.action,
         text: req.text,
+        imageDataUrl: req.imageDataUrl,
         conversation: req.conversation,
         data,
       })
+      isVisionRequest = isVision
 
-      const candidates = plan.fallback ? [plan.primary, plan.fallback] : [plan.primary]
+      let providers: AIProvider[]
+      if (isVision) {
+        providers = this.buildVisionCandidates(data, healthy)
+      } else {
+        const cloudCreds = effectiveCloudCredentials(data)
+        const plan = planProviderChain({
+          mode: data.routeMode,
+          textLength: req.text.length,
+          ollamaHealthy: healthy,
+          cloudConfigured: cloudCreds.apiKey.length > 0,
+          shortTextLimit: data.shortTextLimit,
+          enableFallback: data.enableFallback,
+        })
+        const ids = plan.fallback ? [plan.primary, plan.fallback] : [plan.primary]
+        providers = ids.map((id) => createProvider(id, data, cloudCreds))
+      }
+
       let finalOutput = ''
-      let usedProvider = createProvider(candidates[0]!, data, cloudCreds)
+      let usedProvider = providers[0]!
       let fallbackUsed = false
+      let firstTokenMs: number | undefined
       let lastErr: unknown = null
 
-      for (let attempt = 0; attempt < candidates.length; attempt++) {
-        const providerId = candidates[attempt]!
-        const provider = createProvider(providerId, data, cloudCreds)
+      for (let attempt = 0; attempt < providers.length; attempt++) {
+        const provider = providers[attempt]!
         usedProvider = provider
         fallbackUsed = attempt > 0
         let emittedTokens = 0
 
         log(
           'info',
-          `执行 ${req.action}(${actionName}) -> ${provider.id}/${provider.model}${fallbackUsed ? ' [自动故障回退]' : ''} len=${req.text.length}`,
+          `执行 ${req.action}(${actionName}) -> ${provider.id}/${provider.model}${fallbackUsed ? ' [自动回退]' : ''}`,
         )
 
         try {
           for await (const delta of provider.chat(messages, controller.signal)) {
             if (controller.signal.aborted) break
+            if (emittedTokens === 0) {
+              firstTokenMs = Math.max(1, Math.round(performance.now() - startedAt))
+            }
             emittedTokens++
             finalOutput += delta
             this.broadcast.onToken({ requestId: req.requestId, delta, kind: 'content' })
@@ -223,8 +298,7 @@ export class AIService {
           if (controller.signal.aborted || isAbortError(err)) {
             throw err
           }
-          // 仅在尚未向气泡输出任何正文且存在备用通道时，执行无感自动回退
-          const canRetryOnFallback = emittedTokens === 0 && attempt + 1 < candidates.length
+          const canRetryOnFallback = emittedTokens === 0 && attempt + 1 < providers.length
           if (canRetryOnFallback) {
             log(
               'warn',
@@ -253,12 +327,14 @@ export class AIService {
         id: randomUUID(),
         actionId: req.action,
         actionName,
-        sourceText: req.text.slice(0, 2000),
+        sourceText: (req.text.trim() || (isVision ? '[截图识别]' : '')).slice(0, 2000),
         resultText: finalOutput,
         providerId: usedProvider.id,
         providerLabel,
         durationMs,
+        firstTokenMs,
         createdAt: Date.now(),
+        imageThumbnail: req.imageThumbnail,
       }
       const history = pushHistory(entry)
       this.broadcast.onHistoryChanged(history)
@@ -269,6 +345,7 @@ export class AIService {
         providerLabel,
         fallbackUsed,
         durationMs,
+        firstTokenMs,
         historyEntry: entry,
       })
     } catch (err) {
@@ -278,11 +355,11 @@ export class AIService {
       }
       const rawMsg = err instanceof Error ? err.message : String(err)
       log('error', `AI 执行失败: ${rawMsg}`)
-      const message = toUserMessage(err)
+      const message = toUserMessage(err, isVisionRequest)
       this.broadcast.onError({
         requestId: req.requestId,
         message,
-        needsSetup: /控制台|密钥|API Key|Ollama|没有可用的模型/.test(message),
+        needsSetup: /控制台|密钥|API Key|Ollama|没有可用的|识图专用通道/.test(message),
       })
     } finally {
       if (this.inflight.get(req.requestId) === controller) {

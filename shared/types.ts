@@ -3,15 +3,21 @@ export type ProviderKind = 'ollama' | 'cloud'
 export type CloudPresetId = 'deepseek' | 'openai' | 'xai' | 'moonshot' | 'siliconflow' | 'custom'
 export type SummaryStyle = '简洁' | '详细' | '要点' | '一句话'
 export type BuiltinActionId = 'translate' | 'summarize' | 'explain' | 'polish'
+export type VisionActionId = 'vision_ocr' | 'vision_translate' | 'vision_explain'
 export type ActionId = string
-export type PetSkinId = 'neko' | 'mochi' | 'sprite'
+export type PetSkinId = 'neko' | 'mochi' | 'shiba' | 'sprite'
+export type PetScale = 'sm' | 'md' | 'lg'
 export type PetState = 'idle' | 'notice' | 'thinking' | 'success' | 'error'
 export type HubTab = 'models' | 'prompts' | 'history' | 'preferences'
 export type TextKind = 'code' | 'cjk' | 'latin' | 'mixed'
 
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant'
-  content: string
+  content: string | ChatContentPart[]
 }
 
 export interface CloudProfileView {
@@ -80,8 +86,11 @@ export interface HistoryEntry {
   providerId: ProviderKind
   providerLabel: string
   durationMs: number
+  firstTokenMs?: number
   createdAt: number
   pinned?: boolean
+  starred?: boolean
+  imageThumbnail?: string
 }
 
 export interface AppSettingsView {
@@ -92,13 +101,20 @@ export interface AppSettingsView {
   ollamaModel: string
   activeCloudId: string
   cloudProfiles: CloudProfileView[]
+  /** 识图通道：'follow' 跟随当前主模型 | 'ollama' 本地视觉模型 | 云端预设 ID */
+  visionChannel: string
+  /** 识图专用模型名（留空则使用所选通道的默认模型） */
+  visionModel: string
   targetLang: string
   secondaryLang: string
   summaryStyle: SummaryStyle
   petSkin: PetSkinId
+  petScale: PetScale
   clipboardEnabled: boolean
+  imageClipboardEnabled: boolean
   minClipboardChars: number
   menuAutoHideSec: number
+  launchAtLogin: boolean
   windowPosition: { x: number; y: number } | null
   setupDismissed: boolean
 }
@@ -111,13 +127,18 @@ export interface SettingsPatch {
   ollamaModel?: string
   activeCloudId?: string
   cloudProfile?: CloudProfilePatch
+  visionChannel?: string
+  visionModel?: string
   targetLang?: string
   secondaryLang?: string
   summaryStyle?: SummaryStyle
   petSkin?: PetSkinId
+  petScale?: PetScale
   clipboardEnabled?: boolean
+  imageClipboardEnabled?: boolean
   minClipboardChars?: number
   menuAutoHideSec?: number
+  launchAtLogin?: boolean
 }
 
 export interface ClipboardPayload {
@@ -125,16 +146,36 @@ export interface ClipboardPayload {
   truncated: boolean
   charCount: number
   kind: TextKind
+  isJson: boolean
   suggestedTargetLang: string
   recommendedAction: BuiltinActionId
 }
 
+export interface ImagePayload {
+  dataUrl: string
+  thumbnailUrl: string
+  width: number
+  height: number
+  source: 'clipboard' | 'snip'
+}
+
+export interface SnipSessionPayload {
+  screenDataUrl: string
+  scaleFactor: number
+  width: number
+  height: number
+}
+
 export interface RunActionRequest {
   requestId: string
-  /** 剪贴板动作 ID，或 'chat' 表示自由对话 / 追问 */
+  /** 动作 ID、视觉动作 ID，或 'chat' 表示自由对话 / 追问 */
   action: ActionId
-  /** 原始文本（首轮动作或提问文本） */
+  /** 原始文本或提问文本 */
   text: string
+  /** 可选图片 Data URL（多模态识图 / 框选截图提问） */
+  imageDataUrl?: string
+  /** 历史列表缩略图 Data URL */
+  imageThumbnail?: string
   /** 多轮追问上下文（包含历史 user/assistant 消息） */
   conversation?: ChatMessage[]
 }
@@ -151,6 +192,7 @@ export interface DoneEvent {
   providerLabel?: string
   fallbackUsed?: boolean
   durationMs?: number
+  firstTokenMs?: number
   historyEntry?: HistoryEntry
 }
 
@@ -185,9 +227,7 @@ export interface ProviderStatus {
 }
 
 export interface CursorSample {
-  /** 光标相对于桌宠窗口左上角的 X 像素偏移 */
   relX: number
-  /** 光标相对于桌宠窗口左上角的 Y 像素偏移 */
   relY: number
   winWidth: number
   winHeight: number

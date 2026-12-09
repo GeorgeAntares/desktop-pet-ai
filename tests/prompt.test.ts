@@ -68,4 +68,23 @@ describe('renderTemplate & prompt resolution', () => {
     expect(resolved.messages[0]?.role).toBe('system')
     expect(resolved.messages[3]?.content).toBe('能再举个例子吗？')
   })
+
+  it('builds multimodal image_url content blocks for vision OCR and image Q&A', () => {
+    const data = createDefaultStoredData()
+    const ocr = resolveExecutionMessages({
+      action: 'vision_ocr',
+      text: '',
+      imageDataUrl: 'data:image/jpeg;base64,AAAA',
+      data,
+    })
+    expect(ocr.isVision).toBe(true)
+    expect(Array.isArray(ocr.messages[1]?.content)).toBe(true)
+    const parts = ocr.messages[1]?.content
+    if (Array.isArray(parts)) {
+      expect(parts[1]).toEqual({
+        type: 'image_url',
+        image_url: { url: 'data:image/jpeg;base64,AAAA' },
+      })
+    }
+  })
 })

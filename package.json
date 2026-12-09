@@ -1,8 +1,8 @@
 {
   "name": "desktop-pet-ai",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "灵动桌面 AI 助手：智能双向互译、总结、代码解释、连续追问与本地/多云端自动故障转移路由",
+  "description": "多模态灵动桌面 AI 助手：框选截屏识图、智能互译/总结/代码解析、番茄专注、TTS 朗读与多云端故障转移路由",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",

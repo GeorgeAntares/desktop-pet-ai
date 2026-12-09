@@ -1,11 +1,12 @@
 import { Menu, Tray, nativeImage, type BrowserWindow, type NativeImage } from 'electron'
 import type { HubTab } from '../shared/types'
-import { getStoredData } from './store'
+import { getStoredData, updateSettings } from './store'
 
 export interface TrayCallbacks {
   onTriggerClipboard: () => void
   onOpenChat: () => void
-  onToggleClipboard: (enabled: boolean) => void
+  onStartSnip: () => void
+  onSettingsMutated: () => void
   onOpenHub: (tab: HubTab) => void
   onResetPosition: () => void
   onQuit: () => void
@@ -40,17 +41,74 @@ export function createTray(win: BrowserWindow, callbacks: TrayCallbacks): TrayCo
         click: callbacks.onTriggerClipboard,
       },
       {
+        label: '框选截屏识图 (Ctrl+Alt+S)',
+        click: callbacks.onStartSnip,
+      },
+      {
         label: '向桌宠提问 (Ctrl+Alt+Space)',
         click: callbacks.onOpenChat,
       },
       { type: 'separator' },
       {
-        label: '自动监听剪贴板',
+        label: '自动监听文本剪贴板',
         type: 'checkbox',
         checked: data.clipboardEnabled,
-        click: (item) => callbacks.onToggleClipboard(item.checked),
+        click: (item) => {
+          updateSettings({ clipboardEnabled: item.checked })
+          callbacks.onSettingsMutated()
+        },
+      },
+      {
+        label: '自动响应截图剪贴板',
+        type: 'checkbox',
+        checked: data.imageClipboardEnabled,
+        click: (item) => {
+          updateSettings({ imageClipboardEnabled: item.checked })
+          callbacks.onSettingsMutated()
+        },
       },
       { type: 'separator' },
+      {
+        label: '切换形象',
+        submenu: [
+          {
+            label: '星灵猫 (Neko)',
+            type: 'radio',
+            checked: data.petSkin === 'neko',
+            click: () => {
+              updateSettings({ petSkin: 'neko' })
+              callbacks.onSettingsMutated()
+            },
+          },
+          {
+            label: '糯米团 (Mochi)',
+            type: 'radio',
+            checked: data.petSkin === 'mochi',
+            click: () => {
+              updateSettings({ petSkin: 'mochi' })
+              callbacks.onSettingsMutated()
+            },
+          },
+          {
+            label: '豆眉柴柴 (Shiba)',
+            type: 'radio',
+            checked: data.petSkin === 'shiba',
+            click: () => {
+              updateSettings({ petSkin: 'shiba' })
+              callbacks.onSettingsMutated()
+            },
+          },
+          {
+            label: '原创序列帧 (Sprite)',
+            type: 'radio',
+            checked: data.petSkin === 'sprite',
+            click: () => {
+              updateSettings({ petSkin: 'sprite' })
+              callbacks.onSettingsMutated()
+            },
+          },
+        ],
+      },
       {
         label: '打开控制台与模型设置…',
         click: () => callbacks.onOpenHub('models'),
@@ -111,20 +169,17 @@ function createPetIcon(): NativeImage {
     }
   }
 
-  // 猫耳轮廓
   for (let y = 3; y <= 14; y++) {
     const half = Math.floor((y - 2) * 0.65)
     for (let x = 8 - half; x <= 8 + half; x++) putPixel(x, y, 108, 92, 248)
     for (let x = 23 - half; x <= 23 + half; x++) putPixel(x, y, 108, 92, 248)
   }
 
-  // 主头部与高光眼睛
   fillCircle(15.5, 18.5, 11.2, 115, 99, 252)
   fillCircle(11, 17.5, 2.5, 255, 255, 255)
   fillCircle(20, 17.5, 2.5, 255, 255, 255)
   fillCircle(11.3, 17.8, 1.3, 35, 28, 72)
   fillCircle(20.3, 17.8, 1.3, 35, 28, 72)
-  // 腮红
   fillCircle(8, 21, 1.5, 255, 165, 195)
   fillCircle(23, 21, 1.5, 255, 165, 195)
 

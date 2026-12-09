@@ -54,7 +54,7 @@ describe('store v0.1 -> v2 migration and multi-profile isolation', () => {
       ],
     })
 
-    expect(migrated.schemaVersion).toBe(2)
+    expect(migrated.schemaVersion).toBe(3)
     expect(migrated.activeCloudId).toBe('deepseek')
 
     const dsProfile = migrated.cloudProfiles.find((p) => p.id === 'deepseek')!
@@ -91,5 +91,21 @@ describe('store v0.1 -> v2 migration and multi-profile isolation', () => {
     expect(openai.model).toBe('gpt-4.1-mini')
     expect(decryptSecret(openai.encryptedApiKey)).toBe('sk-openai-11112222')
     expect(decryptSecret(xai.encryptedApiKey)).toBe('xai-key-33334444')
+  })
+
+  it('supports vision channel, shiba skin, scale, and autostart patches', () => {
+    let state = migrateStoreData({})
+    state = applySettingsPatch(state, {
+      visionChannel: 'siliconflow',
+      visionModel: 'Qwen/Qwen2.5-VL-72B-Instruct',
+      petSkin: 'shiba',
+      petScale: 'lg',
+      launchAtLogin: true,
+    })
+    expect(state.visionChannel).toBe('siliconflow')
+    expect(state.visionModel).toBe('Qwen/Qwen2.5-VL-72B-Instruct')
+    expect(state.petSkin).toBe('shiba')
+    expect(state.petScale).toBe('lg')
+    expect(state.launchAtLogin).toBe(true)
   })
 })

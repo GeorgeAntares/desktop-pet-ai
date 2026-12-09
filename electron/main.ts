@@ -2,16 +2,22 @@ import { app, BrowserWindow, safeStorage } from 'electron'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { AIService } from './ai/service'
-import { readClipboardPayload, startClipboard, stopClipboard } from './clipboard'
+import {
+  readClipboardImagePayload,
+  readClipboardPayload,
+  startClipboard,
+  stopClipboard,
+} from './clipboard'
 import { setSecretCipher } from './crypto'
 import { applyEnv, envCandidates } from './env'
 import { registerIpc } from './ipc'
 import { log } from './logger'
 import { registerHotkeys, unregisterHotkeys } from './shortcut'
-import { updateSettings } from './store'
+import { getSettingsView } from './store'
 import { createTray, type TrayController } from './tray'
 import { getHubWindow, openHubWindow } from './windows/hubWindow'
 import { createPetWindow, placePetWindow } from './windows/petWindow'
+import { startSnipSession } from './windows/snipWindow'
 
 let petWin: BrowserWindow | null = null
 let disposePetWin: (() => void) | null = null
@@ -53,6 +59,20 @@ function sendToPet(channel: string, payload?: unknown): void {
   petWin.webContents.send(channel, payload)
 }
 
+function triggerManualClipboard(): void {
+  const textPayload = readClipboardPayload()
+  if (textPayload) {
+    sendToPet('hotkey:open', textPayload)
+    return
+  }
+  const imgPayload = readClipboardImagePayload()
+  if (imgPayload) {
+    sendToPet('clipboard:image', imgPayload)
+    return
+  }
+  sendToPet('hotkey:open', null)
+}
+
 const aiService = new AIService({
   onToken: (event) => sendToPet('ai:token', event),
   onDone: (event) => sendToPet('ai:done', event),
@@ -84,6 +104,7 @@ if (!gotLock) {
       getPetWindow: () => petWin,
       aiService,
       onSettingsUpdated: () => trayCtrl?.refresh(),
+      onImageCaptured: (payload) => sendToPet('clipboard:image', payload),
       broadcast,
     })
 
@@ -92,7 +113,10 @@ if (!gotLock) {
     disposePetWin = created.dispose
 
     trayCtrl = createTray(petWin, {
-      onTriggerClipboard: () => sendToPet('hotkey:open', readClipboardPayload()),
+      onTriggerClipboard: triggerManualClipboard,
+      onStartSnip: () => {
+        void startSnipSession(() => petWin)
+      },
       onOpenChat: () => {
         if (petWin && !petWin.isDestroyed()) {
           petWin.show()
@@ -100,10 +124,9 @@ if (!gotLock) {
           petWin.webContents.send('chat:open')
         }
       },
-      onToggleClipboard: (enabled) => {
-        const view = updateSettings({ clipboardEnabled: enabled })
+      onSettingsMutated: () => {
         trayCtrl?.refresh()
-        broadcast('settings:changed', view)
+        broadcast('settings:changed', getSettingsView())
       },
       onOpenHub: (tab) => {
         openHubWindow(tab)
@@ -122,8 +145,8 @@ if (!gotLock) {
 
     startClipboard(() => petWin)
 
-    const { menuHotkeyOk, chatHotkeyOk } = registerHotkeys({
-      onClipboardMenu: () => sendToPet('hotkey:open', readClipboardPayload()),
+    const { menuHotkeyOk, chatHotkeyOk, snipHotkeyOk } = registerHotkeys({
+      onClipboardMenu: triggerManualClipboard,
       onQuickChat: () => {
         if (petWin && !petWin.isDestroyed()) {
           petWin.show()
@@ -131,9 +154,13 @@ if (!gotLock) {
           petWin.webContents.send('chat:open')
         }
       },
+      onScreenSnip: () => {
+        void startSnipSession(() => petWin)
+      },
     })
     if (!menuHotkeyOk) log('warn', '全局热键 Ctrl+Shift+Space 注册失败（可能被其他程序占用）')
     if (!chatHotkeyOk) log('warn', '全局热键 Ctrl+Alt+Space 注册失败（可能被其他程序占用）')
+    if (!snipHotkeyOk) log('warn', '全局热键 Ctrl+Alt+S 注册失败（可能被其他程序占用）')
   })
 
   app.on('will-quit', () => {

@@ -8,6 +8,7 @@ import type {
   CustomAction,
   CustomActionInput,
   HistoryEntry,
+  PetScale,
   PetSkinId,
   RouteMode,
   SettingsPatch,
@@ -39,13 +40,18 @@ export interface StoredData {
   ollamaModel: string
   activeCloudId: string
   cloudProfiles: StoredCloudProfile[]
+  visionChannel: string
+  visionModel: string
   targetLang: string
   secondaryLang: string
   summaryStyle: SummaryStyle
   petSkin: PetSkinId
+  petScale: PetScale
   clipboardEnabled: boolean
+  imageClipboardEnabled: boolean
   minClipboardChars: number
   menuAutoHideSec: number
+  launchAtLogin: boolean
   promptOverrides: Record<string, StoredPromptOverride>
   customActions: CustomAction[]
   windowPosition: { x: number; y: number } | null
@@ -55,8 +61,9 @@ export interface StoredData {
 
 const ROUTE_MODES: RouteMode[] = ['auto', 'ollama', 'cloud']
 const STYLES: SummaryStyle[] = ['简洁', '详细', '要点', '一句话']
-const SKINS: PetSkinId[] = ['neko', 'mochi', 'sprite']
-const MAX_HISTORY = 60
+const SKINS: PetSkinId[] = ['neko', 'mochi', 'shiba', 'sprite']
+const SCALES: PetScale[] = ['sm', 'md', 'lg']
+const MAX_HISTORY = 80
 
 export function createDefaultCloudProfiles(): StoredCloudProfile[] {
   return [
@@ -113,7 +120,7 @@ export function createDefaultCloudProfiles(): StoredCloudProfile[] {
 
 export function createDefaultStoredData(): StoredData {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     routeMode: 'auto',
     enableFallback: true,
     shortTextLimit: 500,
@@ -121,13 +128,18 @@ export function createDefaultStoredData(): StoredData {
     ollamaModel: 'qwen2.5:7b',
     activeCloudId: 'deepseek',
     cloudProfiles: createDefaultCloudProfiles(),
+    visionChannel: 'follow',
+    visionModel: '',
     targetLang: '中文',
     secondaryLang: '英文',
     summaryStyle: '简洁',
     petSkin: 'neko',
+    petScale: 'md',
     clipboardEnabled: true,
+    imageClipboardEnabled: true,
     minClipboardChars: 2,
     menuAutoHideSec: 10,
+    launchAtLogin: false,
     promptOverrides: {},
     customActions: [],
     windowPosition: null,
@@ -159,6 +171,9 @@ export function migrateStoreData(rawInput: Record<string, unknown>): StoredData 
   const petSkin = SKINS.includes(raw.petSkin as PetSkinId)
     ? (raw.petSkin as PetSkinId)
     : defaults.petSkin
+  const petScale = SCALES.includes(raw.petScale as PetScale)
+    ? (raw.petScale as PetScale)
+    : defaults.petScale
 
   let profiles = createDefaultCloudProfiles()
   let activeCloudId = typeof raw.activeCloudId === 'string' ? raw.activeCloudId : ''
@@ -187,7 +202,6 @@ export function migrateStoreData(rawInput: Record<string, unknown>): StoredData 
     typeof raw.cloudModel === 'string' ||
     typeof raw.cloudApiKey === 'string'
   ) {
-    // 无损迁移 v0.1 单云端配置，并对旧明文密钥自动加密存储
     const legacyUrl = cleanUrl(String(raw.cloudBaseUrl ?? 'https://api.x.ai/v1'), 'https://api.x.ai/v1')
     const legacyModel =
       typeof raw.cloudModel === 'string' && raw.cloudModel.trim() ? raw.cloudModel.trim() : 'grok-4.7'
@@ -207,12 +221,18 @@ export function migrateStoreData(rawInput: Record<string, unknown>): StoredData 
   }
 
   if (!activeCloudId || !profiles.some((p) => p.id === activeCloudId)) {
-    // 若环境变量里配了某个预设的 Key，则优先自动激活该预设
     const envMatched = profiles.find((p) => resolveEnvApiKey(p.preset).key.length > 0)
     activeCloudId = envMatched?.id ?? defaults.activeCloudId
   }
 
-  // 迁移 promptOverrides（兼容 v0.1 Record<ActionId, string> 和 v2 对象结构）
+  const validVisionChannels = new Set(['follow', 'ollama', ...profiles.map((p) => p.id)])
+  const visionChannel =
+    typeof raw.visionChannel === 'string' && validVisionChannels.has(raw.visionChannel)
+      ? raw.visionChannel
+      : defaults.visionChannel
+  const visionModel =
+    typeof raw.visionModel === 'string' ? raw.visionModel.trim().slice(0, 120) : defaults.visionModel
+
   const promptOverrides: Record<string, StoredPromptOverride> = {}
   if (raw.promptOverrides && typeof raw.promptOverrides === 'object') {
     for (const [key, val] of Object.entries(raw.promptOverrides as Record<string, unknown>)) {
@@ -230,7 +250,6 @@ export function migrateStoreData(rawInput: Record<string, unknown>): StoredData 
     }
   }
 
-  // 迁移历史记录（兼容 v0.1 recent 数组）
   let history: HistoryEntry[] = []
   if (Array.isArray(raw.history)) {
     history = (raw.history as HistoryEntry[]).slice(0, MAX_HISTORY)
@@ -257,7 +276,7 @@ export function migrateStoreData(rawInput: Record<string, unknown>): StoredData 
     : []
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     routeMode,
     enableFallback: typeof raw.enableFallback === 'boolean' ? raw.enableFallback : defaults.enableFallback,
     shortTextLimit: clampInt(raw.shortTextLimit, 100, 6000, defaults.shortTextLimit),
@@ -268,6 +287,8 @@ export function migrateStoreData(rawInput: Record<string, unknown>): StoredData 
         : defaults.ollamaModel,
     activeCloudId,
     cloudProfiles: profiles,
+    visionChannel,
+    visionModel,
     targetLang:
       typeof raw.targetLang === 'string' && raw.targetLang.trim()
         ? raw.targetLang.trim().slice(0, 32)
@@ -278,10 +299,16 @@ export function migrateStoreData(rawInput: Record<string, unknown>): StoredData 
         : defaults.secondaryLang,
     summaryStyle,
     petSkin,
+    petScale,
     clipboardEnabled:
       typeof raw.clipboardEnabled === 'boolean' ? raw.clipboardEnabled : defaults.clipboardEnabled,
+    imageClipboardEnabled:
+      typeof raw.imageClipboardEnabled === 'boolean'
+        ? raw.imageClipboardEnabled
+        : defaults.imageClipboardEnabled,
     minClipboardChars: clampInt(raw.minClipboardChars, 1, 200, defaults.minClipboardChars),
     menuAutoHideSec: clampInt(raw.menuAutoHideSec, 0, 60, defaults.menuAutoHideSec),
+    launchAtLogin: typeof raw.launchAtLogin === 'boolean' ? raw.launchAtLogin : defaults.launchAtLogin,
     promptOverrides,
     customActions,
     windowPosition: isValidPosition(raw.windowPosition) ? raw.windowPosition : null,
@@ -334,13 +361,18 @@ export function toSettingsView(
     ollamaModel: data.ollamaModel,
     activeCloudId: data.activeCloudId,
     cloudProfiles,
+    visionChannel: data.visionChannel,
+    visionModel: data.visionModel,
     targetLang: data.targetLang,
     secondaryLang: data.secondaryLang,
     summaryStyle: data.summaryStyle,
     petSkin: data.petSkin,
+    petScale: data.petScale,
     clipboardEnabled: data.clipboardEnabled,
+    imageClipboardEnabled: data.imageClipboardEnabled,
     minClipboardChars: data.minClipboardChars,
     menuAutoHideSec: data.menuAutoHideSec,
+    launchAtLogin: data.launchAtLogin,
     windowPosition: data.windowPosition,
     setupDismissed: data.setupDismissed,
   }
@@ -386,6 +418,13 @@ export function applySettingsPatch(current: StoredData, patch: SettingsPatch): S
   if (typeof patch.activeCloudId === 'string' && next.cloudProfiles.some((p) => p.id === patch.activeCloudId)) {
     next.activeCloudId = patch.activeCloudId
   }
+  if (typeof patch.visionChannel === 'string') {
+    const allowed = new Set(['follow', 'ollama', ...next.cloudProfiles.map((p) => p.id)])
+    if (allowed.has(patch.visionChannel)) next.visionChannel = patch.visionChannel
+  }
+  if (typeof patch.visionModel === 'string') {
+    next.visionModel = patch.visionModel.trim().slice(0, 120)
+  }
   if (typeof patch.targetLang === 'string' && patch.targetLang.trim()) {
     next.targetLang = patch.targetLang.trim().slice(0, 32)
   }
@@ -394,12 +433,17 @@ export function applySettingsPatch(current: StoredData, patch: SettingsPatch): S
   }
   if (patch.summaryStyle && STYLES.includes(patch.summaryStyle)) next.summaryStyle = patch.summaryStyle
   if (patch.petSkin && SKINS.includes(patch.petSkin)) next.petSkin = patch.petSkin
+  if (patch.petScale && SCALES.includes(patch.petScale)) next.petScale = patch.petScale
   if (typeof patch.clipboardEnabled === 'boolean') next.clipboardEnabled = patch.clipboardEnabled
+  if (typeof patch.imageClipboardEnabled === 'boolean') next.imageClipboardEnabled = patch.imageClipboardEnabled
   if (patch.minClipboardChars !== undefined) {
     next.minClipboardChars = clampInt(patch.minClipboardChars, 1, 200, current.minClipboardChars)
   }
   if (patch.menuAutoHideSec !== undefined) {
     next.menuAutoHideSec = clampInt(patch.menuAutoHideSec, 0, 60, current.menuAutoHideSec)
+  }
+  if (typeof patch.launchAtLogin === 'boolean') {
+    next.launchAtLogin = patch.launchAtLogin
   }
 
   return next
@@ -421,7 +465,6 @@ function ensureStore(): { store: Store<StoredData>; data: StoredData } {
     const raw = storeInstance.store as unknown as Record<string, unknown>
     const migrated = migrateStoreData(raw)
     cachedData = migrated
-    // 清理 v0.1 遗留的明文字段并持久化 v2 结构
     storeInstance.clear()
     storeInstance.set(migrated)
   }
@@ -535,13 +578,30 @@ export function removeCustomAction(id: string): CustomAction[] {
 
 export function pushHistory(entry: HistoryEntry): HistoryEntry[] {
   const current = getStoredData()
-  const history = [entry, ...current.history.filter((item) => item.id !== entry.id)].slice(0, MAX_HISTORY)
+  // 优先保留已收藏项不被挤出容量上限
+  const others = current.history.filter((item) => item.id !== entry.id)
+  const merged = [entry, ...others]
+  let history = merged
+  if (merged.length > MAX_HISTORY) {
+    const starred = merged.filter((item) => item.starred)
+    const unstarred = merged.filter((item) => !item.starred)
+    history = [...starred, ...unstarred].slice(0, MAX_HISTORY).sort((a, b) => b.createdAt - a.createdAt)
+  }
   commitData({ ...current, history })
   return history
 }
 
 export function getHistory(): HistoryEntry[] {
   return getStoredData().history
+}
+
+export function toggleHistoryStar(id: string): HistoryEntry[] {
+  const current = getStoredData()
+  const history = current.history.map((item) =>
+    item.id === id ? { ...item, starred: !item.starred } : item,
+  )
+  commitData({ ...current, history })
+  return history
 }
 
 export function deleteHistoryItem(id: string): HistoryEntry[] {
@@ -551,10 +611,11 @@ export function deleteHistoryItem(id: string): HistoryEntry[] {
   return history
 }
 
-export function clearHistoryItems(): HistoryEntry[] {
+export function clearHistoryItems(keepStarred = false): HistoryEntry[] {
   const current = getStoredData()
-  commitData({ ...current, history: [] })
-  return []
+  const history = keepStarred ? current.history.filter((item) => item.starred) : []
+  commitData({ ...current, history })
+  return history
 }
 
 function cleanUrl(url: string, fallback: string): string {

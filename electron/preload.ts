@@ -8,6 +8,7 @@ import type {
   ErrorEvent,
   HistoryEntry,
   HubTab,
+  ImagePayload,
   TokenEvent,
 } from '../shared/types'
 
@@ -21,6 +22,7 @@ let clickThrough: boolean | null = null
 
 const api: PetApi = {
   onClipboard: (cb) => listen<ClipboardPayload>('clipboard:text', cb),
+  onClipboardImage: (cb) => listen<ImagePayload>('clipboard:image', cb),
   onHotkey: (cb) => listen<ClipboardPayload | null>('hotkey:open', cb),
   onOpenChat: (cb) => listen<void>('chat:open', () => cb()),
   onSettingsChanged: (cb) => listen<AppSettingsView>('settings:changed', cb),
@@ -28,6 +30,11 @@ const api: PetApi = {
   onOpenHistoryEntry: (cb) => listen<HistoryEntry>('history:open-entry', cb),
   onHubTab: (cb) => listen<HubTab>('hub:tab', cb),
   onCursor: (cb) => listen<CursorSample>('pet:cursor', cb),
+
+  startSnip: () => ipcRenderer.invoke('snip:start'),
+  getSnipSource: () => ipcRenderer.invoke('snip:source'),
+  completeSnip: (dataUrl, width, height) => ipcRenderer.invoke('snip:complete', dataUrl, width, height),
+  cancelSnip: () => ipcRenderer.invoke('snip:cancel'),
 
   runAction: (req) => ipcRenderer.invoke('ai:run', req),
   abort: (requestId) => ipcRenderer.invoke('ai:abort', requestId),
@@ -47,8 +54,10 @@ const api: PetApi = {
   deleteCustomAction: (id) => ipcRenderer.invoke('actions:delete', id),
 
   getHistory: () => ipcRenderer.invoke('history:get'),
+  toggleStarHistory: (id) => ipcRenderer.invoke('history:star', id),
   deleteHistory: (id) => ipcRenderer.invoke('history:delete', id),
-  clearHistory: () => ipcRenderer.invoke('history:clear'),
+  clearHistory: (keepStarred) => ipcRenderer.invoke('history:clear', keepStarred === true),
+  exportMarkdown: (markdown, suggestedName) => ipcRenderer.invoke('history:export-md', markdown, suggestedName),
   showHistoryInBubble: (id) => ipcRenderer.invoke('history:show-in-bubble', id),
 
   openHub: (tab) => ipcRenderer.invoke('hub:open', tab ?? 'models'),
