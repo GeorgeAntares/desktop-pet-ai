@@ -1,177 +1,102 @@
-# Desktop Pet AI — 项目架构与开发规划
+# Desktop Pet AI — 系统架构设计（v2.0）
 
-> 一个以桌面宠物为交互入口、支持本地与云端模型的剪贴板快速总结/翻译工具。  
-> 目标：在保持功能简单的同时，体现对 AI 模型接入、Prompt 工程、路由与体验的理解。
+> 以轻量灵动的桌面宠物为交互入口，结合多云端预设 + 本地 Ollama 智能故障转移路由的桌面 AI 助手。
 
-## 1. 项目定位
-
-- **桌面宠物**：透明、可拖动、带创意动画的常驻助手。
-- **核心场景**：复制文本后快速总结或翻译。
-- **模型支持**：本地（Ollama）+ 云端 API（OpenAI 兼容，如 DeepSeek、Kimi 等）。
-- **设计原则**：
-  - 功能保持简单，动画与交互可发挥创意。
-  - AI 核心层设计清晰，便于展示对模型、Prompt、路由的理解。
-  - 全 TypeScript，降低开发门槛。
-
-## 2. 整体架构
+## 1. 整体分层架构
 
 ```text
-┌─────────────────────────────────────────────┐
-│                 Electron 主进程              │
-│  ┌─────────────┐  ┌──────────────────────┐  │
-│  │ 窗口管理     │  │ 剪贴板监听 + 热键     │  │
-│  │ (透明桌宠)   │  │                      │  │
-│  └─────────────┘  └──────────────────────┘  │
-│  ┌─────────────────────────────────────────┐│
-│  │           AI 核心层（重点）              ││
-│  │  • Provider 抽象（Ollama / API）         ││
-│  │  • Prompt 管理与版本                     ││
-│  │  • 智能路由（本地/云端）                 ││
-│  │  • 流式输出 + 记忆                       ││
-│  └─────────────────────────────────────────┘│
-└─────────────────────────────────────────────┘
-                      │ IPC
-┌─────────────────────────────────────────────┐
-│              渲染进程（前端）                 │
-│  • 桌宠动画（Lottie / CSS / Canvas）         │
-│  • 操作菜单（总结 / 翻译 / 忽略）            │
-│  • 结果气泡 / 小窗口                         │
-│  • 设置面板（模型、Prompt、偏好）            │
-└─────────────────────────────────────────────┘
+┌───────────────────────────────────────────────────────────────────┐
+│                         Electron 主进程 (electron/)                │
+│  ┌─────────────────────────┐  ┌─────────────────────────────────┐ │
+│  │ 双窗口管理器 (windows/)   │  │ 系统交互层                       │ │
+│  │ • petWindow: 透明悬浮穿透 │  │ • clipboard: 监听/免打扰/噪点过滤 │ │
+│  │   多屏记忆 + 全局视线采样 │  │ • shortcut: 全局双热键            │ │
+│  │ • hubWindow: 独立控制台   │  │ • tray: 动态状态同步托盘          │ │
+│  └─────────────────────────┘  └─────────────────────────────────┘ │
+│  ┌───────────────────────────────────────────────────────────────┐│
+│  │                    AI 核心引擎与安全存储层                      ││
+│  │ • store.ts + crypto.ts: v2 Schema 迁移 + safeStorage DPAPI 加密││
+│  │ • ai/router.ts: 长度分流 + 主备候选链规划 (Primary -> Fallback) ││
+│  │ • ai/service.ts: 会话取消控制 + 首包前无感故障回退 + 耗时度量    ││
+│  │ • ai/sse.ts: 首字节/空闲超时保护 + 尾部缓冲冲洗 + 思考流过滤     ││
+│  │ • ai/prompt.ts: 内置 4 动作 + 自定义动作工坊 + 多轮追问上下文    ││
+│  └───────────────────────────────────────────────────────────────┘│
+└─────────────────────────────────┬─────────────────────────────────┘
+                                  │ ContextBridge 强类型沙箱 IPC (shared/api.ts)
+┌─────────────────────────────────┴─────────────────────────────────┐
+│                       共用纯逻辑层 (shared/)                       │
+│  • types.ts / api.ts: 端到端严格类型契约                           │
+│  • language.ts: 中外文比例计算、双向互译目标决议、代码片段特征检测  │
+│  • markdown.ts: 纯函数级零 XSS Markdown AST 解析器                 │
+└─────────────────────────────────┬─────────────────────────────────┘
+                                  │
+        ┌─────────────────────────┴─────────────────────────┐
+        ▼ (?view=pet)                                       ▼ (?view=hub)
+┌───────────────────────────────┐           ┌───────────────────────────────┐
+│      桌宠悬浮渲染视图 (src/)    │           │      独立控制台视图 (Hub.tsx)  │
+│ • Pet.tsx: 星灵猫 / 糯米团矢量  │           │ • 模型与路由：多预设与深度探活 │
+│   实时视线追踪 + PNG 序列帧播放 │           │ • 动作与工坊：Prompt 与新动作  │
+│ • ActionMenu: 智能推荐+倒计时条 │           │ • 历史记录：全文检索与投送气泡 │
+│ • ResultBubble: 钉住/重试/追问  │           │ • 桌宠与偏好：皮肤/互译/日志   │
+└───────────────────────────────┘           └───────────────────────────────┘
 ```
 
-## 3. 技术选型
-
-| 层级 | 选择 | 原因 |
-|------|------|------|
-| 桌面框架 | Electron | 全 TypeScript，剪贴板、透明窗口、托盘成熟 |
-| 前端 | React + TypeScript | 动画与交互开发效率高 |
-| 动画 | Lottie（优先）或 CSS/Canvas | 创意空间大，易于替换素材 |
-| 模型调用 | TypeScript 封装 | 统一 Ollama 与 OpenAI 兼容接口 |
-| 状态管理 | Zustand 或 React Context | 轻量即可 |
-| 构建 | electron-vite 或 electron-forge | 开发体验好 |
-
-## 4. 目录结构
+## 2. 目录结构
 
 ```text
 desktop-pet-ai/
-├── electron/                  # 主进程
-│   ├── main.ts                # 入口、窗口创建
-│   ├── clipboard.ts           # 剪贴板监听
-│   ├── shortcut.ts            # 全局热键
-│   └── ai/                    # AI 核心（重点）
-│       ├── provider.ts        # Provider 抽象接口
-│       ├── ollama.ts          # 本地实现
-│       ├── openai-compat.ts   # 云端实现
-│       ├── router.ts          # 智能路由
-│       ├── prompt.ts          # Prompt 管理
-│       └── memory.ts          # 轻量记忆
-├── src/                       # 渲染进程（前端）
-│   ├── components/
-│   │   ├── Pet.tsx            # 桌宠主体 + 动画
-│   │   ├── ActionMenu.tsx     # 总结/翻译菜单
-│   │   ├── ResultBubble.tsx   # 结果展示
-│   │   └── Settings.tsx       # 设置面板
+├── electron/                  # Electron 主进程与预加载层
+│   ├── main.ts                # 应用生命周期入口与跨窗口广播装配
+│   ├── ipc.ts                 # IPC 入参校验与路由分发
+│   ├── preload.ts             # 沙箱安全桥接 (window.pet)
+│   ├── store.ts               # 配置持久化、v0.1->v2 自动迁移、多预设隔离
+│   ├── crypto.ts              # safeStorage (DPAPI) 密钥加解密与脱敏掩码
+│   ├── clipboard.ts           # 剪贴板轮询、自写抑制、免打扰与最小字数过滤
+│   ├── shortcut.ts            # Ctrl+Shift+Space / Ctrl+Alt+Space 热键
+│   ├── sprite.ts              # pets/original/ PNG 序列帧探测与 Base64 装载
+│   ├── tray.ts                # 动态状态同步系统托盘
+│   ├── logger.ts              # 环形内存缓冲 + 临时文件双路日志
+│   ├── windows/
+│   │   ├── petWindow.ts       # 透明桌宠悬浮窗、多屏坐标钳制与光标视线采样
+│   │   └── hubWindow.ts       # 独立控制台窗口管理
+│   └── ai/
+│       ├── index.ts           # Provider 工厂
+│       ├── types.ts           # AI 流式与接口定义
+│       ├── ollama.ts          # 本地 Ollama 适配
+│       ├── openai-compat.ts   # 云端多预设 OpenAI 兼容适配
+│       ├── probe.ts           # 连通性与延迟 (ms) 探活
+│       ├── prompt.ts          # 模板渲染、双向翻译语种绑定与多轮消息拼装
+│       ├── router.ts          # 主备双通道智能路由规划
+│       ├── sse.ts             # 带超时控制与尾部冲洗的 SSE 解析生成器
+│       └── service.ts         # 请求并发控制、无感故障回退与历史记录落盘
+├── shared/                    # 主进程与渲染进程共享模块
+│   ├── types.ts               # 核心领域类型
+│   ├── api.ts                 # PetApi 接口契约
+│   ├── language.ts            # 语种/代码片段识别与动作推荐算法
+│   └── markdown.ts            # 安全 Markdown 块级与行内 AST 解析器
+├── src/                       # React 19 渲染层
+│   ├── App.tsx                # ?view=pet 与 ?view=hub 双视图路由入口
+│   ├── styles.css             # 完整设计系统与关键帧动画
 │   ├── hooks/
-│   └── App.tsx
-├── prompts/                   # 可配置 Prompt 模板
-│   ├── summarize.json
-│   └── translate.json
-├── assets/                    # 动画资源（Lottie 等）
-├── package.json
-└── README.md
+│   │   ├── useClickThrough.ts # rAF + MutationObserver 动态点击穿透
+│   │   └── usePetSession.ts   # 桌宠状态机与多轮对话会话管理
+│   └── components/
+│       ├── Pet.tsx            # 多皮肤矢量/序列帧角色与悬停快捷栏
+│       ├── ActionMenu.tsx     # 智能推荐标签与悬停暂停倒计时菜单
+│       ├── ResultBubble.tsx   # Markdown 展示、钉住、重试与连续追问气泡
+│       ├── MarkdownView.tsx   # AST 安全渲染与代码块一键复制组件
+│       └── Hub.tsx            # 四分页独立控制台界面
+├── prompts/                   # 内置默认 Prompt 模板
+│   ├── translate.json         # 智能双向翻译
+│   ├── summarize.json         # 多风格总结
+│   ├── explain.json           # 代码/报错/概念解释
+│   └── polish.json            # 文本润色优化
+└── tests/                     # Vitest 自动化单元测试套件
 ```
 
-## 5. 核心模块设计
+## 3. 关键工程设计决策
 
-### 5.1 Provider 抽象
-
-统一本地与云端调用接口，便于切换和扩展。
-
-```ts
-interface AIProvider {
-  id: string;
-  name: string;
-  chat(messages: Message[], options?: ChatOptions): AsyncIterable<string>;
-  // 或返回 Promise + 流式回调
-}
-```
-
-- `OllamaProvider`：调用 `http://localhost:11434/v1`
-- `OpenAICompatProvider`：支持 DeepSeek、Kimi 等
-
-### 5.2 智能路由
-
-根据条件选择 Provider：
-
-- 用户强制指定
-- 文本长度（短文本优先本地）
-- 网络状态
-- 模型可用性
-
-### 5.3 Prompt 管理
-
-- Prompt 以 JSON 存储，支持编辑与版本。
-- 支持变量插值（如 `{{text}}`、`{{target_lang}}`）。
-- 可在设置面板中修改并即时生效。
-
-示例结构：
-
-```json
-{
-  "id": "summarize",
-  "name": "总结",
-  "version": 1,
-  "template": "请用简洁的中文总结以下内容，保留关键信息：\n\n{{text}}"
-}
-```
-
-### 5.4 流式输出与中断
-
-- 主进程通过 IPC 将 token 流式推送到前端。
-- 前端可随时发送中断信号。
-
-### 5.5 轻量记忆
-
-- 记住常用目标语言、偏好的总结风格等。
-- 使用本地 JSON 或 electron-store 持久化。
-
-### 5.6 桌宠状态与动画
-
-建议状态机：
-
-| 状态 | 触发 | 动画表现 |
-|------|------|----------|
-| idle | 默认 | 待机动画 |
-| thinking | 正在调用模型 | 思考/加载动画 |
-| success | 结果返回 | 完成反馈 |
-| error | 调用失败 | 错误提示 |
-
-## 6. 最小可行版本（MVP）
-
-1. Electron 透明无边框窗口 + 基础桌宠形象。
-2. 剪贴板监听，复制后弹出「总结 / 翻译 / 忽略」菜单。
-3. Provider 抽象，先支持 Ollama + 一个云端模型。
-4. 总结和翻译两个基础 Prompt。
-5. 结果以气泡形式展示，支持流式输出。
-6. 简单设置面板（切换模型、编辑 Prompt、常用语言）。
-
-## 7. 后续可扩展方向
-
-- 更多 Prompt 模板（润色、解释代码、提取要点等）。
-- 用户反馈收集，用于 Prompt 迭代。
-- 多角色/多皮肤桌宠。
-- 简单的对话上下文（基于当前剪贴板内容追问）。
-- 插件化 Prompt 或自定义动作。
-
-## 8. 开发建议
-
-- 优先完成 AI 核心层（Provider + Prompt + 路由），再完善桌宠动画。
-- 动画素材可先用占位，后期替换为更有创意的 Lottie。
-- 使用 AI 编程助手辅助实现 Electron 窗口、IPC 和流式处理等样板代码。
-- 保持模块边界清晰，便于后续替换前端框架或增加新 Provider。
-
----
-
-**文档版本**：v0.1  
-**更新日期**：2026-11-05
+1. **透明窗口点击穿透防死锁**：在 `requestAnimationFrame` 节流的 `mousemove` 检测之外叠加 `MutationObserver`，确保菜单自动收起或关闭气泡时即便鼠标静止也能立即释放点击穿透。
+2. **首包前无感故障转移（Pre-Token Failover）**：`AIService` 按 `planProviderChain` 顺序尝试候选通道；仅当主通道在输出首个正文 Token 前失败（如本地 Ollama 未启动或未拉取对应模型）时自动无缝切换至备用通道，既保障高可用又避免流式输出半途拼接错乱。
+3. **本机密钥零明文落盘**：通过 `safeStorage` 调用操作系统级凭据保护（Windows DPAPI），渲染进程仅接收布尔状态与脱敏掩码（如 `sk-1••••cdef`），杜绝密钥通过普通配置文件泄露。
+4. **零 XSS 风险 Markdown 渲染**：不依赖 `dangerouslySetInnerHTML`，由 `shared/markdown.ts` 将流式文本解析为强类型 AST 并交由 React 虚拟 DOM 渲染，天然免疫剪贴板或模型返回中的恶意 HTML 注入。

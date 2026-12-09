@@ -1,8 +1,8 @@
 {
   "name": "desktop-pet-ai",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "透明桌宠：复制文本后总结或翻译",
+  "description": "灵动桌面 AI 助手：智能双向互译、总结、代码解释、连续追问与本地/多云端自动故障转移路由",
   "main": "out/main/index.js",
   "scripts": {
     "dev": "electron-vite dev",
