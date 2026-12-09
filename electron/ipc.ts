@@ -1,0 +1,246 @@
+import { app, BrowserWindow, clipboard, ipcMain } from 'electron'
+import { dirname } from 'node:path'
+import type {
+  ChatMessage,
+  CustomActionInput,
+  HubTab,
+  ProviderProbe,
+  RunActionRequest,
+  SettingsPatch,
+} from '../shared/types'
+import { defaultPrompts, isBuiltinAction, listPromptViews } from './ai/prompt'
+import type { AIService } from './ai/service'
+import { noteOwnClipboard } from './clipboard'
+import { getRecentLogs } from './logger'
+import { loadSpriteManifest } from './sprite'
+import {
+  clearHistoryItems,
+  deleteHistoryItem,
+  dismissSetup,
+  getHistory,
+  getSettingsView,
+  getStoredData,
+  removeCustomAction,
+  setPromptOverride,
+  updateSettings,
+  upsertCustomAction,
+} from './store'
+import { openHubWindow } from './windows/hubWindow'
+import { placePetWindow } from './windows/petWindow'
+
+const MAX_TEXT = 12_000
+const MAX_TEMPLATE = 4_000
+const HUB_TABS: HubTab[] = ['models', 'prompts', 'history', 'preferences']
+
+export interface IpcContext {
+  getPetWindow: () => BrowserWindow | null
+  aiService: AIService
+  onSettingsUpdated: () => void
+  broadcast: (channel: string, payload: unknown) => void
+}
+
+function readProbe(raw: unknown): ProviderProbe {
+  if (!raw || typeof raw !== 'object') return {}
+  const body = raw as ProviderProbe
+  return {
+    ollamaBaseUrl: typeof body.ollamaBaseUrl === 'string' ? body.ollamaBaseUrl : undefined,
+    ollamaModel: typeof body.ollamaModel === 'string' ? body.ollamaModel : undefined,
+    cloudProfileId: typeof body.cloudProfileId === 'string' ? body.cloudProfileId : undefined,
+    cloudBaseUrl: typeof body.cloudBaseUrl === 'string' ? body.cloudBaseUrl : undefined,
+    cloudModel: typeof body.cloudModel === 'string' ? body.cloudModel : undefined,
+    cloudApiKey: typeof body.cloudApiKey === 'string' ? body.cloudApiKey : undefined,
+    deep: body.deep === true,
+  }
+}
+
+function parseRunRequest(raw: unknown): RunActionRequest {
+  if (!raw || typeof raw !== 'object') throw new Error('无效请求')
+  const body = raw as Partial<RunActionRequest>
+  if (typeof body.requestId !== 'string' || body.requestId.trim().length === 0) {
+    throw new Error('无效请求 ID')
+  }
+  if (typeof body.action !== 'string' || body.action.trim().length === 0) {
+    throw new Error('缺少动作类型')
+  }
+  if (typeof body.text !== 'string' || body.text.trim().length === 0) {
+    throw new Error('输入内容不能为空')
+  }
+  if (body.text.length > MAX_TEXT) {
+    throw new Error(`文本超过 ${MAX_TEXT} 字上限`)
+  }
+
+  let conversation: ChatMessage[] | undefined
+  if (Array.isArray(body.conversation)) {
+    conversation = body.conversation
+      .filter(
+        (m): m is ChatMessage =>
+          Boolean(m) &&
+          (m.role === 'user' || m.role === 'assistant' || m.role === 'system') &&
+          typeof m.content === 'string',
+      )
+      .slice(-16)
+  }
+
+  return {
+    requestId: body.requestId,
+    action: body.action.trim(),
+    text: body.text,
+    conversation,
+  }
+}
+
+export function registerIpc(ctx: IpcContext): void {
+  ipcMain.handle('ai:run', (_event, raw: unknown) => {
+    const req = parseRunRequest(raw)
+    void ctx.aiService.execute(req)
+    return { requestId: req.requestId }
+  })
+
+  ipcMain.handle('ai:abort', (_event, requestId: unknown) => {
+    if (typeof requestId !== 'string') return
+    ctx.aiService.abort(requestId)
+  })
+
+  ipcMain.handle('settings:get', () => getSettingsView())
+
+  ipcMain.handle('settings:dismiss-setup', () => {
+    const view = dismissSetup()
+    ctx.broadcast('settings:changed', view)
+    return view
+  })
+
+  ipcMain.handle('settings:save', (_event, patch: unknown) => {
+    if (!patch || typeof patch !== 'object') throw new Error('无效设置参数')
+    ctx.aiService.invalidateCache()
+    const view = updateSettings(patch as SettingsPatch)
+    ctx.onSettingsUpdated()
+    ctx.broadcast('settings:changed', view)
+    return view
+  })
+
+  ipcMain.handle('providers:check', async (_event, raw: unknown) => {
+    ctx.aiService.invalidateCache()
+    return ctx.aiService.inspectProviders(readProbe(raw))
+  })
+
+  ipcMain.handle('prompts:get', () => listPromptViews(getStoredData()))
+
+  ipcMain.handle('prompts:save', (_event, id: unknown, template: unknown, systemPrompt: unknown) => {
+    if (typeof id !== 'string' || !id.trim()) throw new Error('未知 Prompt')
+    if (typeof template !== 'string' || template.trim().length === 0) throw new Error('Prompt 不能为空')
+    if (template.length > MAX_TEMPLATE) throw new Error('Prompt 模板过长')
+
+    const normTpl = template.trim()
+    const normSys = typeof systemPrompt === 'string' ? systemPrompt.trim().slice(0, 1200) : undefined
+
+    if (isBuiltinAction(id)) {
+      const base = defaultPrompts[id]
+      const tplChanged = normTpl !== base.template.trim()
+      const sysChanged = Boolean(normSys && normSys !== base.systemPrompt.trim())
+      setPromptOverride(
+        id,
+        tplChanged || sysChanged
+          ? {
+              template: tplChanged ? normTpl : undefined,
+              systemPrompt: sysChanged ? normSys : undefined,
+            }
+          : null,
+      )
+    } else {
+      const existing = getStoredData().customActions.find((a) => a.id === id)
+      if (!existing) throw new Error('未找到该自定义动作')
+      upsertCustomAction({
+        id: existing.id,
+        name: existing.name,
+        icon: existing.icon,
+        enabled: existing.enabled,
+        template: normTpl,
+        systemPrompt: normSys ?? existing.systemPrompt,
+      })
+    }
+
+    return listPromptViews(getStoredData())
+  })
+
+  ipcMain.handle('prompts:reset', (_event, id: unknown) => {
+    if (typeof id !== 'string' || !isBuiltinAction(id)) throw new Error('仅内置动作支持恢复默认')
+    setPromptOverride(id, null)
+    return listPromptViews(getStoredData())
+  })
+
+  ipcMain.handle('actions:save', (_event, raw: unknown) => {
+    if (!raw || typeof raw !== 'object') throw new Error('无效动作配置')
+    upsertCustomAction(raw as CustomActionInput)
+    return listPromptViews(getStoredData())
+  })
+
+  ipcMain.handle('actions:delete', (_event, id: unknown) => {
+    if (typeof id !== 'string' || !id.trim()) throw new Error('无效动作 ID')
+    removeCustomAction(id)
+    return listPromptViews(getStoredData())
+  })
+
+  ipcMain.handle('history:get', () => getHistory())
+
+  ipcMain.handle('history:delete', (_event, id: unknown) => {
+    if (typeof id !== 'string') return getHistory()
+    const next = deleteHistoryItem(id)
+    ctx.broadcast('history:changed', next)
+    return next
+  })
+
+  ipcMain.handle('history:clear', () => {
+    const next = clearHistoryItems()
+    ctx.broadcast('history:changed', next)
+    return next
+  })
+
+  ipcMain.handle('history:show-in-bubble', (_event, id: unknown) => {
+    if (typeof id !== 'string') return
+    const entry = getHistory().find((item) => item.id === id)
+    if (!entry) return
+    const petWin = ctx.getPetWindow()
+    if (!petWin || petWin.isDestroyed()) return
+    petWin.showInactive()
+    petWin.webContents.send('history:open-entry', entry)
+  })
+
+  ipcMain.handle('hub:open', (_event, rawTab: unknown) => {
+    const tab = HUB_TABS.includes(rawTab as HubTab) ? (rawTab as HubTab) : 'models'
+    openHubWindow(tab)
+  })
+
+  ipcMain.handle('pet:reset-position', () => {
+    const petWin = ctx.getPetWindow()
+    if (!petWin || petWin.isDestroyed()) return
+    placePetWindow(petWin, true)
+    petWin.showInactive()
+  })
+
+  ipcMain.handle('clipboard:write', (_event, text: unknown) => {
+    if (typeof text !== 'string' || text.length === 0) throw new Error('没有可复制的内容')
+    noteOwnClipboard(text)
+    clipboard.writeText(text)
+  })
+
+  ipcMain.handle('pet:sprite-manifest', () => {
+    const roots = [
+      process.cwd(),
+      app.getAppPath(),
+      process.resourcesPath,
+      dirname(process.execPath),
+      app.getPath('userData'),
+    ]
+    return loadSpriteManifest([...new Set(roots)])
+  })
+
+  ipcMain.handle('logs:get', () => getRecentLogs())
+
+  ipcMain.on('window:click-through', (event, ignore: unknown) => {
+    const petWin = ctx.getPetWindow()
+    if (!petWin || petWin.isDestroyed() || typeof ignore !== 'boolean') return
+    if (event.sender !== petWin.webContents) return
+    if (ignore) petWin.setIgnoreMouseEvents(true, { forward: true })
+    else petWin.setIgnoreMouseEvents(false)
+  })
+}

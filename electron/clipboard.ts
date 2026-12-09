@@ -1,5 +1,7 @@
 import { clipboard, type BrowserWindow } from 'electron'
+import { analyzeText } from '../shared/language'
 import type { ClipboardPayload } from '../shared/types'
+import { getStoredData } from './store'
 
 const POLL_MS = 400
 export const CLIPBOARD_LIMIT = 8000
@@ -13,6 +15,25 @@ export function noteOwnClipboard(text: string): void {
   lastSeen = text
 }
 
+export function buildClipboardPayload(rawText: string): ClipboardPayload | null {
+  const trimmed = rawText.trim()
+  if (!trimmed) return null
+
+  const data = getStoredData()
+  const truncated = rawText.length > CLIPBOARD_LIMIT
+  const text = truncated ? rawText.slice(0, CLIPBOARD_LIMIT) : rawText
+  const analysis = analyzeText(text, data.targetLang, data.secondaryLang)
+
+  return {
+    text,
+    truncated,
+    charCount: rawText.length,
+    kind: analysis.kind,
+    suggestedTargetLang: analysis.suggestedTargetLang,
+    recommendedAction: analysis.recommendedAction,
+  }
+}
+
 export function readClipboardPayload(): ClipboardPayload | null {
   let text = ''
   try {
@@ -21,13 +42,8 @@ export function readClipboardPayload(): ClipboardPayload | null {
     return null
   }
   if (!text.trim()) return null
-  const truncated = text.length > CLIPBOARD_LIMIT
-  const payload = {
-    text: truncated ? text.slice(0, CLIPBOARD_LIMIT) : text,
-    truncated,
-  }
   lastSeen = text
-  return payload
+  return buildClipboardPayload(text)
 }
 
 export function startClipboard(getWindow: () => BrowserWindow | null): void {
@@ -36,6 +52,7 @@ export function startClipboard(getWindow: () => BrowserWindow | null): void {
   } catch {
     lastSeen = ''
   }
+
   timer = setInterval(() => {
     let text = ''
     try {
@@ -43,20 +60,25 @@ export function startClipboard(getWindow: () => BrowserWindow | null): void {
     } catch {
       return
     }
-    if (!text.trim() || text === lastSeen) return
-    if (text === own) {
-      lastSeen = text
-      return
-    }
+
+    const trimmed = text.trim()
+    if (!trimmed || text === lastSeen) return
+
+    // 先推进 lastSeen，确保免打扰期间或自身写入的内容在恢复监听后不会突兀补弹
     lastSeen = text
+    if (text === own) return
+
+    const data = getStoredData()
+    if (!data.clipboardEnabled) return
+    if (trimmed.length < data.minClipboardChars) return
+
     const win = getWindow()
-    if (!win || win.isDestroyed()) return
-    const truncated = text.length > CLIPBOARD_LIMIT
-    const payload: ClipboardPayload = {
-      text: truncated ? text.slice(0, CLIPBOARD_LIMIT) : text,
-      truncated,
+    if (!win || win.isDestroyed() || !win.isVisible()) return
+
+    const payload = buildClipboardPayload(text)
+    if (payload) {
+      win.webContents.send('clipboard:text', payload)
     }
-    win.webContents.send('clipboard:text', payload)
   }, POLL_MS)
 }
 
